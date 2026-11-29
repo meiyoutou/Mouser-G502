@@ -30,10 +30,30 @@ def path_text(path):
 def interface_group(info):
     """Group Windows report collections, not different receivers or ports."""
     path = path_text(info.get("path")).lower()
+    path = re.sub(r"\\kbd$", "", path)
     if "&col" in path:
         path = re.sub(r"&col[0-9a-f]+", "", path)
         path = re.sub(r"&[0-9a-f]{4}(?=#\{)", "", path)
     return path
+
+
+def ble_physical_key(info):
+    """Return a physical key only for a verified Windows BLE HID path."""
+    path = path_text(info.get("path")).lower()
+    match = re.search(
+        r"hid#\{00001812-0000-1000-8000-00805f9b34fb\}"
+        r"_dev_vid&([0-9a-f]{6})_pid&([0-9a-f]{4})"
+        r"_rev&[0-9a-f]{4}_([0-9a-f]{12})(?=&col[0-9a-f]+#)",
+        path,
+    )
+    if not match:
+        return None
+    vid, pid, address = match.groups()
+    if (int(vid, 16) & 0xFFFF != int(info.get("vendor_id", 0))
+            or int(pid, 16) != int(info.get("product_id", 0))
+            or set(address) in ({"0"}, {"f"})):
+        return None
+    return int(vid, 16) & 0xFFFF, int(pid, 16), address
 
 
 def is_receiver(info):
@@ -46,20 +66,23 @@ def inventory_candidates(infos):
     for info in infos:
         if is_receiver(info) and int(info.get("usage_page", 0)) != 0xFF00:
             continue  # consumer/DJ/keyboard collections are not HID++ channels
-        key = interface_group(info)
-        if not is_receiver(info):
+        ble_key = None if is_receiver(info) else ble_physical_key(info)
+        key = ("ble", ble_key) if ble_key else ("path", interface_group(info))
+        if not is_receiver(info) and not ble_key:
             # A direct USB mouse may expose mouse, keyboard and vendor report
             # interfaces. Keep its instance prefix, but choose one HID++ reader.
-            key = re.sub(r"&mi_[0-9a-f]{2}", "", key)
-            key = re.sub(r"&[0-9a-f]{4}(?=#\{)", "", key)
+            path = re.sub(r"&mi_[0-9a-f]{2}", "", key[1])
+            key = ("path", re.sub(r"&[0-9a-f]{4}(?=#\{)", "", path))
         groups.setdefault(key, []).append(info)
     result = []
-    for group in groups.values():
+    for key, group in groups.items():
         # Long-report collection is essential when sending 20-byte requests.
-        group.sort(key=lambda i: (int(i.get("usage_page", 0)) != 0xFF00,
+        group.sort(key=lambda i: (int(i.get("usage_page", 0)) < 0xFF00,
                                   int(i.get("usage", 0)) != 2,
                                   int(i.get("usage", 0)) != 1))
         chosen = dict(group[0])
+        if key[0] == "ble" and len(group) > 1:
+            chosen["hidpp_alternatives"] = [dict(i) for i in group[1:]]
         short = next((i for i in group if i.get("usage_page") == 0xFF00 and i.get("usage") == 1), None)
         if is_receiver(chosen) and short and short.get("path") != chosen.get("path"):
             chosen["hidpp_short_path"] = short["path"]

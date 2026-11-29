@@ -169,6 +169,17 @@ class BackendDeviceLayoutTests(unittest.TestCase):
         self.assertEqual(backend._cfg["profiles"], before)
         self.assertEqual(engine.select_logitech_device.call_args.args[0]["identity"], "mouse1")
 
+    def test_selecting_auto_clears_an_explicit_preference(self):
+        engine = _FakeEngine()
+        engine.select_logitech_device = unittest.mock.Mock()
+        backend = self._make_backend(engine=engine)
+        backend._cfg["settings"]["preferred_logi_device"] = {"identity": "mouse1"}
+        with patch("ui.backend.save_config") as save:
+            backend.selectLogitechDevice("")
+        self.assertEqual(backend.preferredLogitechDeviceId, "")
+        self.assertEqual(save.call_args.args[0]["settings"]["preferred_logi_device"], {})
+        engine.select_logitech_device.assert_called_once_with({})
+
     def test_device_selection_save_failure_keeps_previous_target(self):
         engine = _FakeEngine()
         engine.select_logitech_device = unittest.mock.Mock()

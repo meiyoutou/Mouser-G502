@@ -8,13 +8,24 @@ from unittest.mock import Mock, patch
 
 from core import hid_gesture as h
 from core.logi_discovery import (
-    DiscoveredDevice, IdentityProbe, choose_device, inventory_candidates,
+    DiscoveredDevice, IdentityProbe, ble_physical_key, choose_device, inventory_candidates,
 )
 
 
 def candidate(pid=0xC52B, path="receiver", name="USB Receiver", usage=2):
     return {"product_id": pid, "path": path.encode(), "product_string": name,
             "usage_page": 0xFF00, "usage": usage, "transport": "USB"}
+
+
+def ble_candidate(address="112233445566", col=3, usage_page=0xFF43, instance="9&abc&0&0002"):
+    path = (r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}"
+            f"_Dev_VID&02046d_PID&b019_REV&0003_{address}&Col{col:02d}"
+            f"#{instance}#{{4d1e55b2-f16f-11cf-88cb-001111000030}}")
+    if col == 1:
+        path += r"\KBD"
+    info = candidate(0xB019, path, "MX Master 2S", usage=0x202 if col == 3 else 2)
+    info.update(vendor_id=0x046D, usage_page=usage_page, transport="Bluetooth")
+    return info
 
 
 class ScriptedHid:
@@ -179,6 +190,28 @@ class DiscoveryTests(unittest.TestCase):
         other = candidate(0xC08B, r"hid#vid_046d&pid_c08b&mi_01&col02#7&otherdevice&0&0001#{guid}", "G502 HERO")
         self.assertEqual(inventory_candidates([mouse, vendor, other]), [vendor, other])
 
+    def test_ble_paths_group_by_verified_address_with_vendor_first(self):
+        keyboard = ble_candidate(col=1, usage_page=1)
+        mouse = ble_candidate(col=2, usage_page=1, instance="other-instance")
+        vendor = ble_candidate()
+        other = ble_candidate(address="AABBCCDDEEFF")
+        groups = inventory_candidates([keyboard, mouse, vendor, other])
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(groups[0]["path"], vendor["path"])
+        self.assertEqual({i["path"] for i in groups[0]["hidpp_alternatives"]},
+                         {keyboard["path"], mouse["path"]})
+        self.assertNotEqual(ble_physical_key(vendor), ble_physical_key(other))
+
+    def test_ble_ambiguous_or_mismatched_address_is_not_a_physical_key(self):
+        for info in (ble_candidate(address="000000000000"), ble_candidate(address="FFFFFFFFFFFF"),
+                     dict(ble_candidate(), vendor_id=0x1234), dict(ble_candidate(), product_id=0xB020)):
+            self.assertIsNone(ble_physical_key(info))
+
+    def test_ble_unverified_addresses_do_not_merge_different_instances(self):
+        first = ble_candidate(address="000000000000", instance="9&first&0&0002")
+        second = ble_candidate(address="000000000000", instance="9&second&0&0002")
+        self.assertEqual(len(inventory_candidates([first, second])), 2)
+
     def test_hidpp2_unsupported_ping_is_not_misclassified_as_awake_hidpp1(self):
         dev = ScriptedHid()
         def error(packet):
@@ -283,6 +316,83 @@ class PacketIsolationTests(unittest.TestCase):
 
 
 class InventoryIntegrationTests(unittest.TestCase):
+    def test_ble_scan_tries_alternative_when_preferred_endpoint_fails(self):
+        l = h.HidGestureListener()
+        bad, good = ScriptedHid(), ScriptedHid({255: (3, "MX Master 2S", "12345678")})
+        bad.open_path.side_effect = OSError("unavailable")
+        vendor, mouse = ble_candidate(), ble_candidate(col=2, usage_page=1)
+        with patch.object(h, "HIDAPI_OK", True), patch.object(h, "_HID_API_STYLE", "hidapi"), \
+             patch.object(h, "_hid", SimpleNamespace(device=Mock(side_effect=[bad, good]))):
+            selected = l._refresh_device_inventory([mouse, vendor])
+        self.assertEqual(selected.candidate["path"], mouse["path"])
+        self.assertEqual(len(l.device_inventory["devices"]), 1)
+        bad.close.assert_called_once()
+        good.close.assert_called_once()
+
+    def test_ble_scan_tries_alternative_when_preferred_is_offline(self):
+        l = h.HidGestureListener()
+        offline, good = ScriptedHid(), ScriptedHid({255: (3, "MX Master 2S", "12345678")})
+        vendor, mouse = ble_candidate(), ble_candidate(col=2, usage_page=1)
+        with patch.object(h, "HIDAPI_OK", True), patch.object(h, "_HID_API_STYLE", "hidapi"), \
+             patch.object(h, "_hid", SimpleNamespace(device=Mock(side_effect=[offline, good]))):
+            selected = l._refresh_device_inventory([vendor, mouse])
+        self.assertEqual(selected.candidate["path"], mouse["path"])
+        self.assertEqual(len(l.device_inventory["devices"]), 1)
+
+    def test_ble_live_scan_reuses_only_exact_active_path(self):
+        l = h.HidGestureListener()
+        vendor, mouse = ble_candidate(), ble_candidate(col=2, usage_page=1)
+        active = ScriptedHid({255: (3, "MX Master 2S", "12345678")})
+        alternate = ScriptedHid()
+        l._dev = active
+        l._inventory_target = DiscoveredDevice(mouse, 255, "MX Master 2S", "mouse", "12345678", True)
+        with patch.object(h, "HIDAPI_OK", True), patch.object(h, "_HID_API_STYLE", "hidapi"), \
+             patch.object(h, "_hid", SimpleNamespace(device=Mock(return_value=alternate))) as api:
+            selected = l._refresh_device_inventory([vendor, mouse], live=True)
+        api.device.assert_called_once()
+        alternate.open_path.assert_called_once_with(vendor["path"])
+        alternate.close.assert_called_once()
+        active.close.assert_not_called()
+        self.assertEqual(selected.candidate["path"], mouse["path"])
+
+    def test_ble_connect_falls_back_after_open_failure(self):
+        l = h.HidGestureListener()
+        l._inventory_enabled = True
+        vendor, mouse = ble_candidate(), ble_candidate(col=2, usage_page=1)
+        target = DiscoveredDevice(dict(vendor, hidpp_alternatives=[mouse]), 255,
+                                  "MX Master 2S", "mouse", "12345678", True)
+        bad, good = ScriptedHid(), ScriptedHid({255: (3, "MX Master 2S", "12345678")})
+        bad.open_path.side_effect = OSError("unavailable")
+        with patch.object(h, "HIDAPI_OK", True), patch.object(h, "_BACKEND_PREFERENCE", "hidapi"), \
+             patch.object(h, "_HID_API_STYLE", "hidapi"), \
+             patch.object(h, "_hid", SimpleNamespace(device=Mock(side_effect=[bad, good]))), \
+             patch.object(l, "_vendor_hid_infos", return_value=[vendor, mouse]), \
+             patch.object(l, "_refresh_device_inventory", return_value=target), \
+             patch.object(h, "_load_last_device_cache", return_value=None), \
+             patch.object(l, "_find_feature", return_value=None):
+            self.assertTrue(l._try_connect())
+        self.assertEqual(target.candidate["path"], mouse["path"])
+        bad.close.assert_called_once()
+
+    def test_ble_fallback_rejects_changed_device_identity(self):
+        l = h.HidGestureListener()
+        l._inventory_enabled = True
+        vendor, mouse = ble_candidate(), ble_candidate(col=2, usage_page=1)
+        target = DiscoveredDevice(dict(vendor, hidpp_alternatives=[mouse]), 255,
+                                  "MX Master 2S", "mouse", "12345678", True)
+        bad, other = ScriptedHid(), ScriptedHid({255: (3, "MX Master 2S", "87654321")})
+        bad.open_path.side_effect = OSError("unavailable")
+        with patch.object(h, "HIDAPI_OK", True), patch.object(h, "_BACKEND_PREFERENCE", "hidapi"), \
+             patch.object(h, "_HID_API_STYLE", "hidapi"), \
+             patch.object(h, "_hid", SimpleNamespace(device=Mock(side_effect=[bad, other]))), \
+             patch.object(l, "_vendor_hid_infos", return_value=[vendor, mouse]), \
+             patch.object(l, "_refresh_device_inventory", return_value=target), \
+             patch.object(h, "_load_last_device_cache", return_value=None), \
+             patch.object(l, "_find_feature") as features:
+            self.assertFalse(l._try_connect())
+        features.assert_not_called()
+        other.close.assert_called_once()
+
     def test_owned_inventory_opens_and_closes_each_report_channel_once(self):
         l = h.HidGestureListener()
         long, short = ScriptedHid(), ScriptedHid()

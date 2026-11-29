@@ -97,16 +97,16 @@ def _qml_smoke():
     popup = find("mouseDeviceAdvancedPopup")
     manual = find("mouseManualLayoutSelector")
     assert not window.findChildren(QObject, "logitechDeviceSelectorTitle"), "duplicate management card"
-    assert selector.property("displayText") == "MX Master 2S · 自动"
+    assert selector.property("displayText") == "自动选择（第一只可用鼠标）"
     assert rescan.property("text") == "重新扫描"
     assert advanced.property("text") == "高级设置"
     assert manual.property("displayText") == "自动检测"
     assert not popup.property("visible"), "advanced controls must start collapsed"
 
     for language, label, advanced_text, manual_text in [
-        ("en", "MX Master 2S · Automatic", "Advanced", "Auto-detect"),
-        ("zh_TW", "MX Master 2S · 自動", "進階設定", "自動偵測"),
-        ("zh_CN", "MX Master 2S · 自动", "高级设置", "自动检测"),
+        ("en", "Automatic (first available mouse)", "Advanced", "Auto-detect"),
+        ("zh_TW", "自動選擇（第一隻可用滑鼠）", "進階設定", "自動偵測"),
+        ("zh_CN", "自动选择（第一只可用鼠标）", "高级设置", "自动检测"),
     ]:
         backend._cfg["settings"]["language"] = language
         locale.setLanguage(language)

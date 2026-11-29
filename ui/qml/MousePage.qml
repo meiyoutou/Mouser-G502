@@ -838,7 +838,9 @@ Item {
                                     Layout.preferredHeight: 40
                                     model: backend.logitechDeviceChoices
                                     textRole: "label"
-                                    displayText: backend.managedLogitechDeviceLabel
+                                    displayText: backend.preferredLogitechDeviceId
+                                                 ? backend.managedLogitechDeviceLabel
+                                                 : (backend.logitechDeviceChoices[0] || {}).label || ""
                                     enabled: !backend.deviceInventoryBusy
                                     font { family: uiState.fontFamily; pixelSize: 16; bold: true }
                                     Accessible.name: s["mouse.device_selector"] || "Managed Logitech mouse"

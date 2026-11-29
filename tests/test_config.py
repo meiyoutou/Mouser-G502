@@ -25,6 +25,12 @@ def _platform_catalog(platform):
 
 
 class ConfigMigrationTests(unittest.TestCase):
+    def test_device_preference_defaults_to_auto_and_preserves_explicit_selection(self):
+        self.assertEqual(config._normalise_config({})["settings"]["preferred_logi_device"], {})
+        preferred = {"identity": "mouse1", "name": "Mouse"}
+        cfg = config._normalise_config({"settings": {"preferred_logi_device": preferred}})
+        self.assertEqual(cfg["settings"]["preferred_logi_device"], preferred)
+
     def test_migrate_v1_config_adds_profile_apps_and_gesture_defaults(self):
         legacy = {
             "version": 1,
