@@ -1,5 +1,33 @@
 # Mouser — Logitech Mouse Remapper
 
+Windows x64 **v3.7.67** integrates the reviewed Bluetooth interface fix and
+preserves the latest screenshot/keyboard improvements. Logitech vendor control
+collections are tried before ordinary mouse collections, with verified fallback
+within the same Windows BLE device. Serialless BLE identities remain stable
+across collection changes; conflicting identities never silently select another
+mouse. Legacy selections are recognized only when their original endpoint can
+still be verified. Otherwise reselect the device once; shortcuts are preserved.
+
+Downloads: [Releases](https://github.com/meiyoutou/Mouser-G502/releases).
+Keep `Mouser.exe` and `_internal` together. The main ZIP contains runtime files
+and required licenses only: no personal settings, backups, logs, recordings,
+speech models or optional screenshot engines. Install optional features only
+when needed; local verified component ZIPs are also supported.
+Screenshot components and speech runtime v2 currently require the verified
+offline ZIPs: their GitHub attachments are not published. Existing installations
+remain usable, and the v1 model downloads are unchanged.
+
+Pins are edge-to-edge images with a six-command right-click menu. Drag to move,
+resize at the edges, double-click for fullscreen, wheel to browse and Ctrl+wheel
+to zoom. Global keyboard actions and mouse enhancement have independent
+switches; new keyboard actions are unbound until configured by the user.
+
+Windows automated transport tests do not guarantee every Bluetooth adapter or
+PC. See [Chinese instructions](README_CN.md) for limitations and migration.
+No new macOS or Linux binaries are provided in this Windows release.
+
+## Historical local builds
+
 Local test **v3.7.66** removes controls and hover hints from pinned images.
 Right-click opens the localized zoom/fullscreen/copy/minimize/close menu, showing
 your own pin bindings. Drag to move, resize from the edges, double-click for

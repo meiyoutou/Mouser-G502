@@ -2940,58 +2940,75 @@ class HidGestureListener:
         self._inventory_refresh_requested.clear()
         self._inventory_status = "scanning"
         devices, receivers = [], []
-        active_path = ""
+        active_path = None
         if live and self._inventory_target:
-            active_path = interface_group(self._inventory_target.candidate)
-        for candidate in inventory_candidates(infos):
+            active_path = self._inventory_target.candidate.get("path")
+        for group in inventory_candidates(infos):
             if self._stopping.is_set():
                 break
-            handle = None
-            short_handle = None
-            owned = False
-            try:
-                if active_path and interface_group(candidate) == active_path:
-                    handle = self._dev
-                elif HIDAPI_OK:
-                    if _HID_API_STYLE == "hidapi":
-                        handle = _hid.device()
-                        owned = True
-                        handle.open_path(candidate["path"])
+            alternatives = group.get("hidpp_alternatives", [])
+            candidates = [{k: v for k, v in group.items() if k != "hidpp_alternatives"}] + alternatives
+            fallback = []
+            for candidate in candidates:
+                if self._stopping.is_set() or (live and self._reconnect_requested):
+                    break
+                handle = None
+                short_handle = None
+                owned = False
+                try:
+                    if active_path is not None and candidate.get("path") == active_path:
+                        handle = self._dev
+                    elif HIDAPI_OK:
+                        if _HID_API_STYLE == "hidapi":
+                            handle = _hid.device()
+                            owned = True
+                            handle.open_path(candidate["path"])
+                        else:
+                            handle = _HidDeviceCompat(candidate["path"])
+                            owned = True
+                        handle.set_nonblocking(False)
+                    if handle is None:
+                        raise OSError("HID interface unavailable")
+                    short_handle = self._open_short_channel(candidate) if owned else self._short_dev
+                    probe = IdentityProbe(handle, on_unmatched=self._on_report if not owned else None,
+                                          cancelled=lambda: self._stopping.is_set() or (live and self._reconnect_requested),
+                                          short_handle=short_handle)
+                    found = probe.scan(candidate)
+                    if is_receiver(candidate):
+                        receivers.append({"status": "detected", "devices": len(found)})
+                    if not fallback:
+                        fallback = found
+                    if not alternatives or any(d and d.online for d in found):
+                        fallback = found
+                        break
+                except Exception as exc:
+                    print(f"[HidGesture] Read-only inventory failed PID=0x{int(candidate.get('product_id', 0)):04X}: {exc}")
+                    if is_receiver(candidate):
+                        receivers.append({"status": "communication_failed", "devices": 0})
                     else:
-                        handle = _HidDeviceCompat(candidate["path"])
-                        owned = True
-                    handle.set_nonblocking(False)
-                if handle is None:
-                    raise OSError("HID interface unavailable")
-                short_handle = self._open_short_channel(candidate) if owned else self._short_dev
-                probe = IdentityProbe(handle, on_unmatched=self._on_report if not owned else None,
-                                      cancelled=lambda: self._stopping.is_set() or (live and self._reconnect_requested),
-                                      short_handle=short_handle)
-                found = probe.scan(candidate)
-                devices.extend(found)
-                if is_receiver(candidate):
-                    receivers.append({"status": "detected", "devices": len(found)})
-            except Exception as exc:
-                print(f"[HidGesture] Read-only inventory failed PID=0x{int(candidate.get('product_id', 0)):04X}: {exc}")
-                if is_receiver(candidate):
-                    receivers.append({"status": "communication_failed", "devices": 0})
-                else:
-                    spec = resolve_device(candidate.get("product_id"), candidate.get("product_string"))
-                    if spec or (candidate.get("usage_page") == 1 and candidate.get("usage") == 2):
-                        devices.append(DiscoveredDevice(candidate, name=candidate.get("product_string") or "",
-                                                        kind="mouse", status="communication_failed",
-                                                        model_key=spec.key if spec else ""))
-            finally:
-                if owned and short_handle is not None:
-                    try:
-                        short_handle.close()
-                    except Exception:
-                        pass
-                if owned and handle is not None:
-                    try:
-                        handle.close()
-                    except Exception:
-                        pass
+                        spec = resolve_device(candidate.get("product_id"), candidate.get("product_string"))
+                        if not fallback and (spec or (candidate.get("usage_page") == 1 and candidate.get("usage") == 2)):
+                            fallback = [DiscoveredDevice(candidate, name=candidate.get("product_string") or "",
+                                                         kind="mouse", status="communication_failed",
+                                                         model_key=spec.key if spec else "")]
+                finally:
+                    if owned and short_handle is not None:
+                        try:
+                            short_handle.close()
+                        except Exception:
+                            pass
+                    if owned and handle is not None:
+                        try:
+                            handle.close()
+                        except Exception:
+                            pass
+            for device in fallback:
+                if device is not None:
+                    if alternatives:
+                        device.candidate = dict(device.candidate, hidpp_alternatives=[
+                            c for c in candidates if c.get("path") != device.candidate.get("path")
+                        ])
+                    devices.append(device)
         self._inventory_devices = tuple(devices)
         self._inventory_receivers = tuple(receivers)
         self._inventory_status = "ready"
@@ -3066,7 +3083,9 @@ class HidGestureListener:
             self._inventory_target = self._refresh_device_inventory(infos)
             if self._inventory_target is None:
                 return False
-            infos = [dict(self._inventory_target.candidate)]
+            target_info = dict(self._inventory_target.candidate)
+            alternatives = target_info.pop("hidpp_alternatives", [])
+            infos = [target_info] + alternatives
         if not infos:
             return False
 
@@ -3090,7 +3109,8 @@ class HidGestureListener:
             )
             return (-score,) + _default_priority(info)
 
-        infos.sort(key=_priority)
+        if not self._inventory_enabled:
+            infos.sort(key=_priority)
 
         print(f"[HidGesture] Backend preference: {_BACKEND_PREFERENCE}")
         print(f"[HidGesture] Candidate HID interfaces: {len(infos)}")
@@ -3131,6 +3151,8 @@ class HidGestureListener:
         skip_cooled = bool(cooled) and len(cooled) < len(infos)
 
         for info in infos:
+            if self._stopping.is_set() or (self._inventory_enabled and self._reconnect_requested):
+                return False
             cand_key = _candidate_cooldown_key(info)
             if skip_cooled and cand_key in cooled:
                 print(
@@ -3201,6 +3223,7 @@ class HidGestureListener:
                 open_attempts.append(("hidapi", info))
 
             for transport, open_info in open_attempts:
+                d = None
                 try:
                     if transport.startswith("iokit"):
                         d = _MacNativeHidDevice(
@@ -3238,6 +3261,11 @@ class HidGestureListener:
                           f"UP=0x{int(open_info.get('usage_page', up) or 0):04X} "
                           f"usage=0x{int(open_info.get('usage', usage) or 0):04X} "
                           f"via {transport}: {exc}")
+                    if d is not None:
+                        try:
+                            d.close()
+                        except Exception as close_exc:
+                            print(f"[HidGesture] Failed to close HID interface: {close_exc}")
                     self._dev = None
             if self._dev is None:
                 continue
@@ -3260,9 +3288,10 @@ class HidGestureListener:
                     self._dev.close()
                     self._close_short_channel()
                     self._dev = None
-                    target.online = False
-                    target.status = "communication_failed"
-                    return False
+                    continue
+                target.candidate = dict(info, hidpp_alternatives=[
+                    candidate for candidate in infos if candidate.get("path") != info.get("path")
+                ]) if len(infos) > 1 else info
                 product = target.name or product
 
             # Narrow the device-index search based on transport:
@@ -3636,6 +3665,9 @@ class HidGestureListener:
                 pass
             self._dev = None
 
+        if self._inventory_enabled and self._inventory_target:
+            self._inventory_target.online = False
+            self._inventory_target.status = "communication_failed"
         return False
 
     def _interruptible_sleep(self, seconds):

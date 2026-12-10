@@ -30,10 +30,30 @@ def path_text(path):
 def interface_group(info):
     """Group Windows report collections, not different receivers or ports."""
     path = path_text(info.get("path")).lower()
+    path = re.sub(r"\\kbd$", "", path)
     if "&col" in path:
         path = re.sub(r"&col[0-9a-f]+", "", path)
         path = re.sub(r"&[0-9a-f]{4}(?=#\{)", "", path)
     return path
+
+
+def ble_physical_key(info):
+    """Return a physical key only for a verified Windows BLE HID path."""
+    path = path_text(info.get("path")).lower()
+    match = re.search(
+        r"hid#\{00001812-0000-1000-8000-00805f9b34fb\}"
+        r"_dev_vid&([0-9a-f]{6})_pid&([0-9a-f]{4})"
+        r"_rev&[0-9a-f]{4}_([0-9a-f]{12})(?=&col[0-9a-f]+#)",
+        path,
+    )
+    if not match:
+        return None
+    vid, pid, address = match.groups()
+    if (int(vid, 16) & 0xFFFF != int(info.get("vendor_id", 0))
+            or int(pid, 16) != int(info.get("product_id", 0))
+            or set(address) in ({"0"}, {"f"})):
+        return None
+    return int(vid, 16) & 0xFFFF, int(pid, 16), address
 
 
 def is_receiver(info):
@@ -46,20 +66,23 @@ def inventory_candidates(infos):
     for info in infos:
         if is_receiver(info) and int(info.get("usage_page", 0)) != 0xFF00:
             continue  # consumer/DJ/keyboard collections are not HID++ channels
-        key = interface_group(info)
-        if not is_receiver(info):
+        ble_key = None if is_receiver(info) else ble_physical_key(info)
+        key = ("ble", ble_key) if ble_key else ("path", interface_group(info))
+        if not is_receiver(info) and not ble_key:
             # A direct USB mouse may expose mouse, keyboard and vendor report
             # interfaces. Keep its instance prefix, but choose one HID++ reader.
-            key = re.sub(r"&mi_[0-9a-f]{2}", "", key)
-            key = re.sub(r"&[0-9a-f]{4}(?=#\{)", "", key)
+            path = re.sub(r"&mi_[0-9a-f]{2}", "", key[1])
+            key = ("path", re.sub(r"&[0-9a-f]{4}(?=#\{)", "", path))
         groups.setdefault(key, []).append(info)
     result = []
-    for group in groups.values():
+    for key, group in groups.items():
         # Long-report collection is essential when sending 20-byte requests.
-        group.sort(key=lambda i: (int(i.get("usage_page", 0)) != 0xFF00,
+        group.sort(key=lambda i: (int(i.get("usage_page", 0)) < 0xFF00,
                                   int(i.get("usage", 0)) != 2,
                                   int(i.get("usage", 0)) != 1))
         chosen = dict(group[0])
+        if key[0] == "ble" and len(group) > 1:
+            chosen["hidpp_alternatives"] = [dict(i) for i in group[1:]]
         short = next((i for i in group if i.get("usage_page") == 0xFF00 and i.get("usage") == 1), None)
         if is_receiver(chosen) and short and short.get("path") != chosen.get("path"):
             chosen["hidpp_short_path"] = short["path"]
@@ -98,12 +121,48 @@ class DiscoveredDevice:
     @property
     def identity(self):
         # A verified serial survives USB port changes and slot reassignment.
-        # Without one, retain exact topology AND model, never a bare slot.
+        # A verified Windows BLE address also survives collection/instance
+        # changes. Unknown paths still require exact topology AND model.
         if self.serial:
             raw = f"serial:{self.kind}:{self.serial}"
+        elif not is_receiver(self.candidate) and (key := ble_physical_key(self.candidate)):
+            vid, pid, address = key
+            raw = f"ble:{vid:04x}:{pid:04x}:{address}:{self.slot}:{self.kind}"
         else:
             raw = f"path:{interface_group(self.candidate)}:{self.slot}:{self.kind}:{self.name}:{self.wpid}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    @property
+    def identity_aliases(self):
+        """Recognize saved path identities only inside the same verified BLE group.
+
+        Do not guess missing endpoints, follow names, or weaken real serial
+        checks. A legacy preference whose old path can no longer be verified
+        must be reselected explicitly rather than binding a different mouse.
+        """
+        key = None if is_receiver(self.candidate) else ble_physical_key(self.candidate)
+        if self.serial or key is None:
+            return ()
+        aliases = set()
+        for candidate in [self.candidate, *self.candidate.get("hidpp_alternatives", [])]:
+            if ble_physical_key(candidate) != key:
+                continue
+            path = interface_group(candidate)
+            paths = [path]
+            if path_text(candidate.get("path")).lower().endswith("\\kbd"):
+                paths.append(path + "\\kbd")  # Before keyboard-suffix normalization.
+            for path in paths:
+                raw = f"path:{path}:{self.slot}:{self.kind}:{self.name}:{self.wpid}"
+                aliases.add(hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32])
+        return tuple(sorted(aliases))
+
+    def matches_preference(self, preferred):
+        identity = preferred.get("identity")
+        if identity == self.identity:
+            return True
+        return (not preferred.get("serial")
+                and preferred.get("kind", self.kind) == self.kind
+                and identity in self.identity_aliases)
 
     def preference(self):
         return {"identity": self.identity, "name": self.name, "serial": self.serial,
@@ -113,15 +172,17 @@ class DiscoveredDevice:
         return {**self.preference(), "slot": self.slot, "transport": self.transport,
                 "online": self.online, "status": self.status,
                 "protocol": self.protocol, "model_confirmed": bool(self.model_key),
+                "identity_aliases": list(self.identity_aliases),
                 "mouse": self.kind in ("mouse", "trackball")}
 
 
 def choose_device(devices, preferred=None):
     mice = [d for d in devices if d.kind in ("mouse", "trackball")]
     if preferred and preferred.get("identity"):
-        matching = [d for d in mice if d.identity == preferred["identity"]]
+        matching = [d for d in mice if d.matches_preference(preferred)]
         # Ambiguous serials must not silently bind to the first device.
-        return matching[0] if len(matching) == 1 and matching[0].online else None
+        return (matching[0] if len(matching) == 1 and matching[0].online
+                and sum(d.identity == matching[0].identity for d in mice) == 1 else None)
     return next((d for d in mice if d.online
                  and sum(other.identity == d.identity for other in mice) == 1), None)
 

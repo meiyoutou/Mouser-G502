@@ -5,7 +5,7 @@
     "runtime": {
       "name": "Mouser-speech-runtime-v2-win64.zip",
       "url": "https://github.com/meiyoutou/Mouser-G502/releases/download/speech-components-v2-win64/Mouser-speech-runtime-v2-win64.zip",
-      "available_online": true,
+      "available_online": false,
       "size": 113533845,
       "expanded_size": 291696513,
       "sha256": "1bfa01f151e94d28a60ba9c1599e3f3fc17b8ff19f336dd7e71b3d70470dc0b8",

@@ -1967,7 +1967,8 @@ class Backend(QObject):
                 label += " · " + translate_string(language, "mouse.device_model_unconfirmed")
             choices.append({"identity": device["identity"], "label": label})
         preferred = self._cfg.get("settings", {}).get("preferred_logi_device", {})
-        if preferred.get("identity") and not any(c["identity"] == preferred["identity"] for c in choices):
+        preferred_id = self.preferredLogitechDeviceId
+        if preferred_id and not any(c["identity"] == preferred_id for c in choices):
             choices.append({"identity": preferred["identity"],
                             "label": (preferred.get("name") or translate_string(language, "mouse.device_unknown"))
                                      + " · " + translate_string(language, "mouse.device_status_offline")})
@@ -1988,7 +1989,7 @@ class Backend(QObject):
         """Show the actual target, not a second fictitious 'Automatic' mouse."""
         language = self._language()
         preferred = self._cfg.get("settings", {}).get("preferred_logi_device", {})
-        identity = preferred.get("identity") or self._device_inventory_snapshot.get("selected", "")
+        identity = self.preferredLogitechDeviceId or self._device_inventory_snapshot.get("selected", "")
         devices = [d for d in self._device_inventory_snapshot.get("devices", [])
                    if d.get("mouse") and d.get("identity") == identity]
         device = devices[0] if len(devices) == 1 else None
@@ -2004,7 +2005,20 @@ class Backend(QObject):
 
     @Property(str, notify=deviceInventoryChanged)
     def preferredLogitechDeviceId(self):
-        return self._cfg.get("settings", {}).get("preferred_logi_device", {}).get("identity", "")
+        preferred = self._cfg.get("settings", {}).get("preferred_logi_device", {})
+        identity = preferred.get("identity", "")
+        if not identity:
+            return ""
+        devices = [d for d in self._device_inventory_snapshot.get("devices", []) if d.get("mouse")]
+        # Display the same verified legacy selection the listener accepts.
+        # Merely opening settings must not rewrite the user's configuration.
+        if not preferred.get("serial") and not any(d.get("identity") == identity for d in devices):
+            matches = [d for d in devices if not d.get("serial")
+                       and preferred.get("kind", d.get("kind")) == d.get("kind")
+                       and identity in d.get("identity_aliases", [])]
+            if len(matches) == 1 and sum(d.get("identity") == matches[0].get("identity") for d in devices) == 1:
+                return matches[0]["identity"]
+        return identity
 
     @Property(str, notify=deviceInventoryChanged)
     def deviceDiscoveryMessage(self):

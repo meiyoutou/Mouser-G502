@@ -169,6 +169,48 @@ class BackendDeviceLayoutTests(unittest.TestCase):
         self.assertEqual(backend._cfg["profiles"], before)
         self.assertEqual(engine.select_logitech_device.call_args.args[0]["identity"], "mouse1")
 
+    def test_selecting_auto_clears_an_explicit_preference(self):
+        engine = _FakeEngine()
+        engine.select_logitech_device = unittest.mock.Mock()
+        backend = self._make_backend(engine=engine)
+        backend._cfg["settings"]["preferred_logi_device"] = {"identity": "mouse1"}
+        with patch("ui.backend.save_config") as save:
+            backend.selectLogitechDevice("")
+        self.assertEqual(backend.preferredLogitechDeviceId, "")
+        self.assertEqual(save.call_args.args[0]["settings"]["preferred_logi_device"], {})
+        engine.select_logitech_device.assert_called_once_with({})
+
+    def test_verified_legacy_ble_selection_displays_without_rewriting_settings(self):
+        backend = self._make_backend()
+        preferred = {"identity": "legacy-path", "name": "MX Master 2S", "serial": "", "kind": "mouse"}
+        backend._cfg["settings"]["preferred_logi_device"] = dict(preferred)
+        backend._cfg["settings"]["language"] = "zh_CN"
+        backend._device_inventory_snapshot = {"status": "ready", "selected": "physical-ble", "devices": [
+            {"identity": "physical-ble", "identity_aliases": ["legacy-path"], "mouse": True,
+             "name": "MX Master 2S", "kind": "mouse", "serial": "", "slot": 255,
+             "online": True, "status": "online", "model_confirmed": True, "transport": "Bluetooth"},
+        ]}
+        with patch("ui.backend.save_config") as save:
+            self.assertEqual(backend.preferredLogitechDeviceId, "physical-ble")
+            self.assertEqual(backend.managedLogitechDeviceLabel, "MX Master 2S")
+            self.assertEqual(len(backend.logitechDeviceChoices), 2)
+            self.assertNotIn("不在线", backend.deviceDiscoveryMessage)
+            save.assert_not_called()
+        self.assertEqual(backend._cfg["settings"]["preferred_logi_device"], preferred)
+
+    def test_legacy_ble_display_refuses_ambiguous_or_serial_mismatched_aliases(self):
+        backend = self._make_backend()
+        backend._cfg["settings"]["preferred_logi_device"] = {"identity": "legacy", "kind": "mouse"}
+        device = {"identity": "ble", "identity_aliases": ["legacy"], "mouse": True,
+                  "name": "MX Master 2S", "serial": "", "kind": "mouse", "online": True}
+        backend._device_inventory_snapshot = {"devices": [device, dict(device)]}
+        self.assertEqual(backend.preferredLogitechDeviceId, "legacy")
+        backend._device_inventory_snapshot["devices"] = [dict(device, serial="12345678")]
+        self.assertEqual(backend.preferredLogitechDeviceId, "legacy")
+        backend._device_inventory_snapshot["devices"] = [device]
+        backend._cfg["settings"]["preferred_logi_device"]["serial"] = "87654321"
+        self.assertEqual(backend.preferredLogitechDeviceId, "legacy")
+
     def test_device_selection_save_failure_keeps_previous_target(self):
         engine = _FakeEngine()
         engine.select_logitech_device = unittest.mock.Mock()

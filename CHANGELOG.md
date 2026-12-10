@@ -1,5 +1,27 @@
 # Changelog
 
+## v3.7.67 — Verified Bluetooth control-interface selection
+
+- Integrate the reviewed automatic-device-selection branch. Prefer Logitech
+  vendor collections, including 0xFF43, over ordinary mouse/keyboard collections;
+  retry verified endpoints of the same Windows BLE device on open/probe failure.
+- Without a valid serial, identify a BLE mouse by the verified VID, PID and
+  Bluetooth address rather than its report collection or Windows instance.
+  Keep real serials authoritative and never follow a name or receiver slot alone.
+- Recognize legacy path-based selections only while their old endpoint can
+  still be verified inside that same physical BLE group. Preserve settings
+  without silently rewriting them. If identity cannot be verified, ask the
+  user to select the mouse again; do not silently bind another one.
+- Keep the actual automatically managed mouse visible in the existing header,
+  receiver slot isolation, G502 support, personal mappings and optional modules.
+- Include the v3.7.62–3.7.66 screenshot, pin and independent keyboard changes.
+  Remove obsolete recognition terminology from the text-size setting.
+- Correct the speech-runtime-v2 online flag after confirming the Release asset
+  is absent; preserve local-first/offline installation and installed components.
+- Windows x64 only. Automated transport tests do not establish compatibility
+  with every Bluetooth adapter; real Bluetooth testing on other PCs remains
+  necessary. Existing 3.7.66 installations are not forcibly replaced.
+
 ## v3.7.66 (local test build) - Unobstructed pins and compact dropdowns
 
 - Remove pin hover controls, the corner grip and whole-window hint. Keep an
