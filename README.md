@@ -1,12 +1,15 @@
 # Mouser — Logitech Mouse Remapper
 
-Windows x64 **v3.7.67** integrates the reviewed Bluetooth interface fix and
+Windows x64 **v3.7.67 source and local build** integrate the reviewed Bluetooth interface fix and
 preserves the latest screenshot/keyboard improvements. Logitech vendor control
 collections are tried before ordinary mouse collections, with verified fallback
 within the same Windows BLE device. Serialless BLE identities remain stable
 across collection changes; conflicting identities never silently select another
 mouse. Legacy selections are recognized only when their original endpoint can
 still be verified. Otherwise reselect the device once; shortcuts are preserved.
+
+Release attachment upload currently returns HTTP 403. The v3.7.67 executable is
+not yet published on GitHub; the existing public stable download is unchanged.
 
 Downloads: [Releases](https://github.com/meiyoutou/Mouser-G502/releases).
 Keep `Mouser.exe` and `_internal` together. The main ZIP contains runtime files
