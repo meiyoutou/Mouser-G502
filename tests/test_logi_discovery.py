@@ -393,6 +393,39 @@ class PacketIsolationTests(unittest.TestCase):
 
 
 class InventoryIntegrationTests(unittest.TestCase):
+    def test_disconnected_reconnect_request_is_consumed_before_next_attempt(self):
+        listener = h.HidGestureListener()
+        listener._running = True
+        listener._reconnect_requested = True
+        flags = []
+        def attempt():
+            flags.append(listener._reconnect_requested)
+            listener._running = False
+            return False
+        with patch.object(listener, "_try_connect", side_effect=attempt), \
+             patch.object(listener, "_interruptible_sleep"):
+            listener._main_loop()
+        self.assertEqual(flags, [False])
+
+    def test_selection_change_during_connect_retries_without_backoff(self):
+        listener = h.HidGestureListener()
+        listener._running = True
+        flags = []
+        def attempt():
+            flags.append(listener._reconnect_requested)
+            if len(flags) == 1:
+                listener._inventory_preference = {"identity": "new-target"}
+                listener._reconnect_requested = True
+            else:
+                listener._running = False
+            return False
+        with patch.object(listener, "_try_connect", side_effect=attempt), \
+             patch.object(listener, "_interruptible_sleep") as sleep:
+            listener._main_loop()
+        self.assertEqual(flags, [False, False])
+        self.assertEqual(listener._inventory_preference, {"identity": "new-target"})
+        sleep.assert_not_called()
+
     def test_serialless_ble_connect_falls_back_without_identity_rejection(self):
         listener = h.HidGestureListener()
         listener._inventory_enabled = True

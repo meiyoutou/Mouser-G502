@@ -3690,7 +3690,15 @@ class HidGestureListener:
         _CONNECT_BACKOFF_MAX_S = 30.0
         connect_backoff_s = _CONNECT_BACKOFF_BASE_S
         while self._running:
+            # Consume a request made while disconnected. A new request during
+            # this attempt still cancels it, but must not poison every later
+            # attempt through _try_connect's cancellation guard.
+            self._reconnect_requested = False
             if not self._try_connect():
+                if self._reconnect_requested:
+                    continue  # Retry the newest selection, not the failed one.
+                if not self._running:
+                    break
                 if not retry_logged:
                     print(
                         "[HidGesture] No compatible device; retrying with "

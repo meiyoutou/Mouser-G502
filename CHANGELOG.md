@@ -14,6 +14,8 @@
   user to select the mouse again; do not silently bind another one.
 - Keep the actual automatically managed mouse visible in the existing header,
   receiver slot isolation, G502 support, personal mappings and optional modules.
+- Consume disconnected reconnect requests once; a selection change during an
+  attempt cancels it and retries the new selection without permanent cancellation.
 - Include the v3.7.62–3.7.66 screenshot, pin and independent keyboard changes.
   Remove obsolete recognition terminology from the text-size setting.
 - Correct the speech-runtime-v2 online flag after confirming the Release asset
