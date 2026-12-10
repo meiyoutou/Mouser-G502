@@ -23,9 +23,11 @@ class Response(io.BytesIO):
 
 
 class ComponentTests(unittest.TestCase):
-    def test_published_runtime_catalog_has_pinned_v2_download(self):
+    def test_unpublished_runtime_catalog_preserves_pinned_v2_offline_package(self):
         runtime = components.assets_catalog()["runtime"]
-        self.assertTrue(runtime["available_online"])
+        # The v2 asset is absent on GitHub. Do not advertise a dead download;
+        # the URL/hashes remain pinned so offline installation still works.
+        self.assertFalse(runtime["available_online"])
         self.assertEqual(runtime["url"],
             components.RELEASE_URL + "/" + runtime["name"])
         self.assertEqual(len(runtime["sha256"]), 64)
