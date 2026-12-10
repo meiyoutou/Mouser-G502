@@ -257,6 +257,9 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(pane.cursor().shape(), Qt.CursorShape.CrossCursor)
         self.drag(s, QPoint(30, 50), QPoint(160, 150))
         self.assertEqual(s._selection_global_rect(), QRect(QPoint(30, 50), QPoint(160, 150)))
+        self.assertEqual(pane.cursor().shape(), Qt.CursorShape.SizeFDiagCursor)
+        s._pointer = s._selection_global_rect().center()
+        s._refresh_cursors()
         self.assertEqual(pane.cursor().shape(), Qt.CursorShape.ArrowCursor)
         self.assertFalse(s._magnifier)
         self.assertTrue(s.toolbar.buttons["select"].isChecked())
@@ -275,6 +278,9 @@ class SessionTests(unittest.TestCase):
         self.drag(s, QPoint(before.right(), before.bottom()), QPoint(300, 300))
         self.assertLess(s._selection_global_rect().width(), before.width())
         self.assertEqual(s.tool, "select")
+        self.assertEqual(pane.cursor().shape(), Qt.CursorShape.SizeFDiagCursor)
+        s._pointer = s._selection_global_rect().center()
+        s._refresh_cursors()
         self.assertEqual(pane.cursor().shape(), Qt.CursorShape.ArrowCursor)
 
     def test_dragging_inside_fixed_selection_does_not_float_or_move_it(self):
@@ -378,11 +384,12 @@ class SessionTests(unittest.TestCase):
             locale.setLanguage(language)
             self.app.processEvents()
             buttons = list(toolbar.buttons.values())
-            self.assertTrue(all(b.size() == QSize(34, 34) for b in buttons))
+            self.assertTrue(all(b.size() == QSize(48 if key in ("shape", "save") else 34, 34)
+                                for key, b in toolbar.buttons.items()))
             self.assertTrue(all(b.iconSize() == QSize(22, 22) for b in buttons))
             self.assertEqual(len({b.geometry().center().y() for b in buttons}), 1)
             for left, right in zip(buttons, buttons[1:]):
-                self.assertEqual(right.x() - left.x(), 36)
+                self.assertEqual(right.x() - left.x(), left.width() + 2)
             self.assertTrue(all(b.accessibleName() for b in buttons))
 
     def test_icons_are_not_clipped_and_have_native_hidpi_variants(self):

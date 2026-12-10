@@ -1503,6 +1503,10 @@ for _lang, _patch in _DEVICE_DISCOVERY_TRANSLATIONS.items():
 from ui.speech_locale import SPEECH_TRANSLATIONS
 from ui.sensitivity_locale import SENSITIVITY_TRANSLATIONS
 from ui.screenshot_locale import SCREENSHOT_TRANSLATIONS
+from ui.keyboard_locale import KEYBOARD_TRANSLATIONS
+
+for _lang, _strings in KEYBOARD_TRANSLATIONS.items():
+    _TRANSLATIONS.setdefault(_lang, {}).update(_strings)
 
 for _lang, _strings in SCREENSHOT_TRANSLATIONS.items():
     _TRANSLATIONS.setdefault(_lang, {}).update(_strings)

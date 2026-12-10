@@ -1,5 +1,72 @@
 # Changelog
 
+## v3.7.66 (local test build) - Unobstructed pins and compact dropdowns
+
+- Remove pin hover controls, the corner grip and whole-window hint. Keep an
+  edge-to-edge image; right-click opens six localized commands instead of closing.
+- Preserve image dragging, native edge resizing, taskbar minimize/restore,
+  full-resolution copying, wheel browsing and Ctrl+wheel zoom.
+- Double-click toggles fullscreen; Escape leaves fullscreen without closing.
+  Menu labels follow the user's pin bindings without adding global shortcuts.
+- Give shape/save dropdowns the same compact icon-and-chevron layout, without a
+  split border. Preserve save-on-icon and popup-on-arrow behavior and toolbar order.
+- Local test only; do not replace the running app, public release or personal data.
+
+## v3.7.65 (local test build) — Keyboard-settings accessibility fixes
+
+- Reject the ninth binding per function with an actionable message, rather than
+  silently truncating saved bindings; retain oversized imported data for correction.
+- Label shortcut fields and switches for accessibility; clicking either switch's
+  title toggles the same setting. Return focus to invalid input or its binding list.
+- Improve light-theme shortcut text contrast without changing mouse mappings.
+- Add keyboard-operable Move up / Move down toolbar sorting buttons.
+- Localize global-registration errors and show recovery instructions in English,
+  Simplified Chinese and Traditional Chinese. Keep existing conflict rollback.
+- Local test only; preserve the running program, personal data and public release.
+
+## v3.7.64 (local test build) — Independent keyboard and mouse modules
+
+- Add an always-available Keyboard page with independent global-key and mouse
+  enhancement switches; any keyboard can invoke screenshots and voice typing.
+- Do not construct/start the mouse engine in keyboard-only mode. Turning mouse
+  enhancement off stops its hooks, reconnect watchdog and battery poller, while
+  preserving mappings. Re-enable with the same saved device configuration.
+- Keep keyboard registration and mouse connection lifetime separate; keyboard
+  changes never reload mouse mappings. Use one registry for legacy screenshot
+  keys and voice keys; retain editor/pin scope separation and conflict checks.
+- Preserve existing capture keys on upgrade, leave new actions unbound, suspend
+  global keys while recording bindings, and roll back failed saves/registrations.
+- First phase supports Windows global screenshot and voice actions. Hardware
+  settings remain mouse-only; no new keyboard hooks, models or microphone access.
+- Local test only: no public release, no replacement of the running program.
+
+## v3.7.63 (local test build) — Screenshot interaction and user-defined keys
+
+- Distinguish tool cursors and preserve their precision point at display scale.
+- Keep inline text open while changing size/color; persist the last size and
+  estimate nearby visual text size with bounded pixel/available-glyph analysis,
+  without loading OCR. Preserve image redo through no-op text edits and menus.
+- Use an edge-to-edge pin with six floating controls, taskbar minimize/restore,
+  fullscreen, edge resizing and original-resolution copy. Keep Ctrl+wheel zoom.
+- Consolidate save/choose-location under one control; customize toolbar order.
+- Add user-defined editor, pin and Windows global capture bindings, with conflict
+  checks, persistent config and visible hints. New commands default to unbound.
+- Keep native window identities, skip click-through helpers, offer bounded native
+  child-control candidates and preserve manual selection. Custom-drawn regions
+  may still require manual selection.
+- Preserve personal mappings and optional component installations; local only.
+
+## v3.7.62 (local test build) — Nearby text copy
+
+- Show one small Copy button near selected text, without copying on release.
+- Keep image completion on the existing checkmark; copying text keeps the capture open.
+- Follow image zoom/scroll, clear the button on deselection, edits, tool change and close.
+- In live original-window selection, query only UIA selection geometry on a bounded
+  background observer. No OCR, document text reads, clipboard polling or mouse hooks.
+  An explicit button click sends checked Ctrl+C only to the unchanged foreground;
+  applications without selection geometry still use native Ctrl+C.
+- Preserve optional components and existing mappings. Local test, not a public release.
+
 ## v3.7.61 (local test build) — Optional screenshot engines
 
 - Move OpenCV/NumPy and text-selection binaries out of the main portable ZIP.

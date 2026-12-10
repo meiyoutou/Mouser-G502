@@ -40,6 +40,12 @@ class ScreenshotSession(RegionSelectionOverlay):
     tr_key = ScreenshotEditor.tr_key
     _status = ScreenshotEditor._status
     _commit_text = ScreenshotEditor._commit_text
+    _set_option = ScreenshotEditor._set_option
+    _sized_annotation = ScreenshotEditor._sized_annotation
+    _prepare_text_box = ScreenshotEditor._prepare_text_box
+    _match_font = ScreenshotEditor._match_font
+    _remember_font = ScreenshotEditor._remember_font
+    _open_save_dir = ScreenshotEditor._open_save_dir
 
     def __init__(self, capture, action_id, *, locale=None, path_factory=None,
                  status_callback=None, clipboard_factory=None, window_rects=(), full=False,
@@ -63,6 +69,8 @@ class ScreenshotSession(RegionSelectionOverlay):
         self._live_hidden = set()
         self._live_escape = None
         self._live_source = None
+        self._native_selection = None
+        self._copy_popup = None
         self.tool = "select"
         self.color, self.stroke, self.font_size, self.block = "#ef4444", 4, 28, 16
         self._whole_desktop = full
@@ -74,13 +82,16 @@ class ScreenshotSession(RegionSelectionOverlay):
         self._source_timer.setInterval(350)
         self._source_timer.timeout.connect(self._check_live_source)
         self.toolbar = CaptureToolbar(locale, floating=True, scroll_enabled=True)
+        from ui.screenshot_quick_copy import TextCopyPopup
+        self._copy_popup = TextCopyPopup(self, self._quick_copy_text, locale)
         self.toolbar.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         if live_capture is not None:
             for pane in self._panes:
                 pane.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._actions = self.toolbar.actions
         self.toolbar.toolChanged.connect(self._set_tool)
-        self.toolbar.optionChanged.connect(lambda attr, value: setattr(self, attr, value))
+        self.toolbar.optionChanged.connect(self._set_option)
+        self.font_size = self.toolbar.spins["font"].value()
         self.toolbar.invoked.connect(self._invoke)
         self.toolbar._relayout = self._place_toolbar
         self.hint = self.toolbar.note
@@ -99,6 +110,7 @@ class ScreenshotSession(RegionSelectionOverlay):
     def refresh_language(self):
         self._hint = self.tr_key("compact_selection_hint") if self._selection_global_rect() is None else ""
         self.toolbar.refresh_language()
+        self._copy_popup.refresh_language()
         self.toolbar.set_destination(self.action_id)
         self._text_layer_labels()
         if self._live:
@@ -172,8 +184,16 @@ class ScreenshotSession(RegionSelectionOverlay):
                 self._live_source = None
             self._source_timer.start()
         else:
+            if self._native_selection is not None:
+                self._native_selection.close()
+                self._native_selection = None
+            self._copy_popup.hide()
             self._source_timer.stop()
             self._live_source = None
+        if enabled and self._live_source and QApplication.platformName() != "offscreen":
+            from ui.screenshot_native_selection import NativeSelectionObserver
+            self._native_selection = NativeSelectionObserver(self._live_source[0])
+            self._native_selection.start()
         return True
 
     def _check_live_source(self):
@@ -183,6 +203,53 @@ class ScreenshotSession(RegionSelectionOverlay):
             self._set_live(False)
             self._live_ready = False
             self._status("live_source_changed")
+        self._update_quick_copy()
+
+    def _native_selected_boxes(self, snapshot):
+        if snapshot is None or not self._live or not self._live_source or snapshot.window != self._live_source[0]:
+            return []
+        from ui.screenshot_text_layer import logical_fragments
+        origin = self.capture.physical_rect
+        boxes = []
+        for l, t, r, b in snapshot.boxes:
+            physical = QRectF(l, t, r-l, b-t)
+            if not QRectF(origin.left, origin.top, origin.width, origin.height).contains(physical):
+                return []
+            fragments = list(logical_fragments(physical.translated(-origin.left, -origin.top), self.capture))
+            if not fragments:
+                return []
+            boxes.extend(fragments)
+        hole = self._selection_global_rect().adjusted(12, 12, -12, -12)
+        return boxes if boxes and all(QRectF(hole).contains(box) for box in boxes) else []
+
+    def _update_quick_copy(self):
+        if self._copy_popup is None:
+            return
+        if self._closing or self.tool != "select" or self._text_dragging or self._mouse_grab_pane is not None:
+            self._copy_popup.hide()
+            return
+        if self._live:
+            snapshot = self._native_selection.snapshot() if self._native_selection else None
+            self._copy_popup.show_for(self._native_selected_boxes(snapshot), native=True)
+        elif self._text_layer is not None:
+            from ui.screenshot_text_layer import logical_fragments
+            boxes = [f for box in self._text_layer.selected_boxes() for f in logical_fragments(box, self.capture)]
+            self._copy_popup.show_for(boxes)
+        else:
+            self._copy_popup.hide()
+
+    def _quick_copy_text(self):
+        if self._closing or self.tool != "select":
+            return
+        if self._live:
+            from ui.screenshot_native_selection import copy_native_selection
+            snapshot = self._native_selection.snapshot() if self._native_selection else None
+            ok = bool(self._native_selected_boxes(snapshot)) and copy_native_selection(snapshot)
+            self._status("native_copy_sent" if ok else "native_copy_unavailable")
+            if not ok:
+                self._copy_popup.hide()
+        else:
+            self._copy_selected_text()
 
     def _try_live(self):
         if not self._live_ready or self._closing or self._selection_global_rect() is None:
@@ -213,11 +280,13 @@ class ScreenshotSession(RegionSelectionOverlay):
                 if not self._closing:
                     pane.show()
             pane.update()
+        self._update_quick_copy()
 
     def _refresh_live_frame(self):
         if not self._live:
             return True
         try:
+            self._copy_popup.hide()
             from ui.screenshot_scroll import exclude_capture_window
             for menu in self.toolbar.findChildren(QMenu):
                 if menu.isVisible() and not exclude_capture_window(int(menu.winId())):
@@ -287,6 +356,8 @@ class ScreenshotSession(RegionSelectionOverlay):
         self._update_panes()
 
     def _invalidate_text_layer(self):
+        if self._copy_popup is not None:
+            self._copy_popup.hide()
         self._text_layer = None
         self._text_dragging = False
         if self._selection_worker is not None:
@@ -408,12 +479,19 @@ class ScreenshotSession(RegionSelectionOverlay):
         self.toolbar.raise_()
 
     def _refresh_cursors(self):
-        cursor = Qt.CursorShape.CrossCursor
-        if self._mouse_grab_pane is not None and isinstance(self._drag_mode, int):
+        from ui.screenshot_interaction import tool_cursor
+        rect = self._selection_global_rect()
+        cursor = (Qt.CursorShape.CrossCursor if rect is None
+                  else tool_cursor(self.tool))
+        resize_mode = self._drag_mode if self._mouse_grab_pane is not None and isinstance(self._drag_mode, int) else None
+        if resize_mode is None and rect is not None and self._pointer is not None:
+            resize_mode = next((i for i, point in enumerate(rect_handles(QRectF(rect)))
+                                if (point-self._pointer).manhattanLength() <= 12), None)
+        if resize_mode is not None:
             cursor = (Qt.CursorShape.SizeFDiagCursor, Qt.CursorShape.SizeVerCursor,
                       Qt.CursorShape.SizeBDiagCursor, Qt.CursorShape.SizeHorCursor,
                       Qt.CursorShape.SizeFDiagCursor, Qt.CursorShape.SizeVerCursor,
-                      Qt.CursorShape.SizeBDiagCursor, Qt.CursorShape.SizeHorCursor)[self._drag_mode]
+                      Qt.CursorShape.SizeBDiagCursor, Qt.CursorShape.SizeHorCursor)[resize_mode]
         elif self.tool == "select" and self._selection_global_rect() is not None:
             cursor = Qt.CursorShape.ArrowCursor
             if self._text_layer and self._pointer is not None:
@@ -460,11 +538,30 @@ class ScreenshotSession(RegionSelectionOverlay):
         self._try_live()
 
     def _invoke(self, key):
+        if key in ("edit_toolbar", "keyboard_shortcuts", "interaction_settings", "match_font"):
+            ScreenshotEditor._invoke(self, key)
+            return
+        if key in ("undo", "redo"):
+            self._history(key == "redo")
+            return
+        if key in ("window_next", "window_previous"):
+            self._cycle_hover(1 if key == "window_next" else -1)
+            return
+        if key in ("auto_window", "magnifier"):
+            if self._selection_global_rect() is None:
+                if key == "auto_window":
+                    self._auto_window = not self._auto_window
+                    self._update_hover()
+                else:
+                    self._magnifier = not self._magnifier
+                self._update_panes()
+            return
         self._commit_text()
         commands = {
             "undo": lambda: self._history(False), "redo": lambda: self._history(True),
             "copy": lambda: self._copy_selected_text() or self.copy_image(), "save": self.save_image,
             "save_as": lambda: self.save_image(True), "pin": self.pin_image,
+            "open_save_dir": self._open_save_dir,
             "text_select": self._start_text_selection, "done": self.finish,
             "cancel": self.close, "scroll": self._start_scroll,
             "help": lambda: self.toolbar.set_status(self.tr_key("compact_help")),
@@ -473,7 +570,9 @@ class ScreenshotSession(RegionSelectionOverlay):
             commands[key]()
 
     def _history(self, redo):
-        self._commit_text()
+        if self._text_box is not None:
+            (self._text_box.redo if redo else self._text_box.undo)()
+            return
         self._points = []
         (self.document.redo if redo else self.document.undo)()
         self._refresh_images()
@@ -549,10 +648,15 @@ class ScreenshotSession(RegionSelectionOverlay):
 
     def _edit_text(self, pane, logical, physical, index=None):
         self._commit_text()
+        if self.tool == "select":
+            self.toolbar.select_tool("text")
         a = self.document.annotations[index] if index is not None else self._annotation([physical])
+        if index is None:
+            a = self._sized_annotation(a, physical, self._text_layer)
         scale = next(m.physical.width / m.logical.width for m in self.capture.monitor_maps
                      if m.logical == pane.logical_rect)
         box = InlineTextBox(pane, a.text, max(8, round(a.font_size / scale)))
+        self._prepare_text_box(box, a, physical, 1/scale)
         local = pane.mapFromGlobal(logical)
         box.setGeometry(max(0, min(local.x(), pane.width() - 180)),
                         max(0, min(local.y(), pane.height() - 100)),
@@ -560,9 +664,10 @@ class ScreenshotSession(RegionSelectionOverlay):
         def complete(text):
             self._text_box = None
             if index is not None:
-                self.document.replace_annotation(index, replace(a, text=text) if text.strip() else None)
+                self.document.replace_annotation(index, replace(box.edit_annotation, text=text) if text.strip() else None)
             elif text.strip():
-                self.document.add(replace(a, text=text))
+                self.document.add(replace(box.edit_annotation, text=text))
+            self._remember_font(box.edit_annotation.font_size)
             self._refresh_images()
         box.committed.connect(complete)
         box.discarded.connect(lambda: setattr(self, "_text_box", None))
@@ -614,16 +719,17 @@ class ScreenshotSession(RegionSelectionOverlay):
             self._magnifier = self.tool != "hand"
             super()._pane_mouse_press_event(pane, event)
             self._refresh_cursors()
+            self._update_quick_copy()
             return
         if not rect.contains(point):
             return
         physical = self._physical_point(point)
         if physical is None:
             return
-        self._invalidate_text_layer()
         if self.tool == "text":
             self._edit_text(pane, point, physical, self._text_hit(physical))
             return
+        self._invalidate_text_layer()
         self._points = [physical]
         self._mouse_grab_pane = pane
         pane.grabMouse()
@@ -666,6 +772,7 @@ class ScreenshotSession(RegionSelectionOverlay):
                 self._mouse_grab_pane.releaseMouse()
                 self._mouse_grab_pane = None
             self._refresh_cursors()
+            self._update_quick_copy()
             return
         if self._points:
             self._pane_mouse_move_event(event)
@@ -691,31 +798,15 @@ class ScreenshotSession(RegionSelectionOverlay):
         if self._live and event.key() != Qt.Key.Key_Escape:
             event.ignore()
             return
-        if event.key() == Qt.Key.Key_Escape:
+        if self._live and event.key() == Qt.Key.Key_Escape:
             self.close()
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.finish()
-        elif event.matches(QKeySequence.StandardKey.Undo):
-            self._history(False)
-        elif event.matches(QKeySequence.StandardKey.Redo):
-            self._history(True)
-        elif event.matches(QKeySequence.StandardKey.Copy):
-            self._commit_text()
-            if not self._copy_selected_text() and self._selection_global_rect():
-                self.copy_image()
+        elif self.toolbar.handle_key(event):
+            return
         elif event.matches(QKeySequence.StandardKey.SelectAll) and self._text_layer and self.tool == "select":
             self._text_layer.select_all()
             self._update_panes()
-        elif event.matches(QKeySequence.StandardKey.Save):
-            self._commit_text()
-            if self._selection_global_rect():
-                self.save_image()
-        elif event.key() == Qt.Key.Key_S and not event.modifiers():
-            if self._selection_global_rect() is not None:
-                self._start_scroll()
         else:
-            # A/M/S no longer mandatory; retain them for existing users.
-            super().keyPressEvent(event)
+            event.ignore()
 
     def close(self):
         if self._closing:
@@ -727,6 +818,8 @@ class ScreenshotSession(RegionSelectionOverlay):
         if self._text_box:
             self._text_box.discard()
         self.toolbar.close()
+        self._copy_popup.close()
+        self._copy_popup.deleteLater()
         self.toolbar.deleteLater()
         if not self._completed:
             self._status_without_toolbar()

@@ -94,13 +94,13 @@ def _check_long_editor(app, image, report_path):
         width, position = pin.view.width(), pin.scroll.verticalScrollBar().value()
         wheel(pin.view, -120)
         assert pin.view.width() == width and pin.scroll.verticalScrollBar().value() > position
-        pin.zoom_in_button.click()
+        pin.actions["zoom_in"].trigger()
         assert pin.view.width() > width
-        pin.zoom_out_button.click()
+        pin.actions["zoom_out"].trigger()
         assert abs(pin.view.width() - width) <= 2
-        assert pin.resize_grip.isVisible()
+        assert not pin.context_menu.isVisible()
         pin.grab().save(str(report_path.parent / "pin-zoom-controls.png"))
-        pin.copy_button.click()
+        pin.actions["copy"].trigger()
         assert pin_clipboard.image == long_image and clipboard.image is None
         return {
             "long_editor_recognizes_lower_rows": True,
@@ -108,7 +108,7 @@ def _check_long_editor(app, image, report_path):
             "zoom_retains_text_layer": True,
             "ctrl_wheel_zoom_and_plain_wheel_scroll": True,
             "editor_and_pin_full_resolution_pixels_unchanged": True,
-            "pin_zoom_buttons_and_resize_grip": True,
+            "pin_zoom_menu_without_overlays": True,
             "recognition_is_opt_in_and_worker_isolated": True,
         }
     finally:

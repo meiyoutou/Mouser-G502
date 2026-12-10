@@ -1918,7 +1918,8 @@ class Engine:
     def start(self):
         self._emit_linux_permission_warning()
         self.hook._preferred_logi_device = dict(self.cfg.get("settings", {}).get("preferred_logi_device", {}))
-        self.hook.start()
+        if self.hook.start() is False:
+            raise RuntimeError("Mouse listener failed to start")
         self._start_runtime_watchdog()
         self._app_detector.start()
         # Temporary safety-net: keep the old delayed replay path until the

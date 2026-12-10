@@ -9,14 +9,14 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QFont, QImage, QKeySequence, QPainter,
     QPainterPath, QPen, QPolygonF,
 )
 from PySide6.QtWidgets import (
     QApplication, QColorDialog, QFileDialog, QHBoxLayout, QInputDialog,
-    QLabel, QMessageBox, QScrollArea, QSizeGrip, QSpinBox, QToolBar, QToolButton, QVBoxLayout, QWidget,
+    QLabel, QMenu, QMessageBox, QScrollArea, QSpinBox, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ui.screenshot_locale import screenshot_text
@@ -108,6 +108,8 @@ class ScreenshotDocument:
         self.annotations += (annotation,)
 
     def replace_annotation(self, index, annotation):
+        if self.annotations[index] == annotation:
+            return
         self._commit()
         items = list(self.annotations)
         if annotation is None:
@@ -250,6 +252,7 @@ class ScreenshotCanvas(QWidget):
     imageChanged = Signal()
     textRequested = Signal(object)
     selectionRequested = Signal()
+    textSelectionChanged = Signal()
 
     def __init__(self, document, parent=None):
         super().__init__(parent)
@@ -292,6 +295,7 @@ class ScreenshotCanvas(QWidget):
         # Zoom changes view geometry, not image pixels or recognized coordinates.
         self._resize_view()
         self.changed.emit()
+        self.textSelectionChanged.emit()
 
     def image_point(self, local):
         r = self.document.crop
@@ -306,8 +310,10 @@ class ScreenshotCanvas(QWidget):
         self._text_dragging = False
         if self.text_layer is not None:
             self.text_layer.clear()
-        self.setCursor(Qt.CursorShape.ArrowCursor if tool == "select" else Qt.CursorShape.CrossCursor)
+        from ui.screenshot_interaction import tool_cursor
+        self.setCursor(tool_cursor(tool, self.devicePixelRatioF()))
         self.update()
+        self.textSelectionChanged.emit()
 
     def annotation(self, points, *, text=""):
         return Annotation(self.tool, tuple((p.x(), p.y()) for p in points),
@@ -355,6 +361,7 @@ class ScreenshotCanvas(QWidget):
             if self.text_layer is not None:
                 self._text_dragging = self.text_layer.begin(point)
                 self.update()
+                self.textSelectionChanged.emit()
             return
         if self.tool == "text":
             self.textRequested.emit(point)
@@ -413,11 +420,30 @@ class ScreenshotCanvas(QWidget):
             self._points = [self._points[0], point]
         self.update()
 
+    def mouseDoubleClickEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and self.tool in ("select", "text")
+                and self.text_layer is None):
+            point = self.image_point(event.position())
+            for annotation in reversed(self.document.annotations):
+                if annotation.kind != "text":
+                    continue
+                x, y = annotation.points[0]
+                lines = annotation.text.splitlines() or [""]
+                bounds = QRectF(x, y, max(map(len, lines))*annotation.font_size,
+                                len(lines)*annotation.font_size*1.3)
+                if bounds.contains(point):
+                    self._text_dragging = False
+                    self.textRequested.emit(point)
+                    event.accept()
+                    return
+        super().mouseDoubleClickEvent(event)
+
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._text_dragging:
             self.mouseMoveEvent(event)
             self._text_dragging = False
             self.update()
+            self.textSelectionChanged.emit()
             return
         if event.button() != Qt.MouseButton.LeftButton or not self._points:
             return
@@ -435,34 +461,6 @@ class ScreenshotCanvas(QWidget):
             self.refresh()
 
 
-class _PinDragHandle(QToolButton):
-    """Only explicit user dragging moves the pinned window; no input hooks."""
-    def __init__(self, owner):
-        super().__init__(owner)
-        self.owner = owner
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.owner._drag_offset = event.globalPosition().toPoint() - self.owner.pos()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
-        else:
-            super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if self.owner._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.owner.move(event.globalPosition().toPoint() - self.owner._drag_offset)
-            event.accept()
-        else:
-            super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        self.owner._drag_offset = None
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-        super().mouseReleaseEvent(event)
-
-
 class _PinnedImageView(QWidget):
     def __init__(self, owner):
         super().__init__()
@@ -477,9 +475,10 @@ class _PinnedImageView(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:
-            self.owner.close()
+            event.accept()
         elif event.button() == Qt.MouseButton.LeftButton:
-            self.owner._drag_offset = event.globalPosition().toPoint() - self.owner.pos()
+            if not self.owner.isFullScreen():
+                self.owner._drag_offset = event.globalPosition().toPoint() - self.owner.pos()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
         else:
@@ -495,6 +494,10 @@ class _PinnedImageView(QWidget):
     def mouseReleaseEvent(self, event):
         self.owner._drag_offset = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        event.accept()
+
+    def contextMenuEvent(self, event):
+        self.owner.show_context_menu(event.globalPos())
         event.accept()
 
     def wheelEvent(self, event):
@@ -512,8 +515,10 @@ class ScreenshotPin(QWidget):
         super().__init__()
         if image.isNull():
             raise ValueError("empty screenshot")
-        self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
-                            | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        # A normal frameless window has a taskbar entry, so Minimize is recoverable.
+        # Showing a pin still never steals focus from the source application.
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.image = image.copy()
@@ -523,74 +528,55 @@ class ScreenshotPin(QWidget):
         self._drag_offset = None
         self._zoom = 1.0
         self._fit_width = True
+        self._normal_view = None
         self.setObjectName("screenshotPin")
         self.setStyleSheet("""
-            QWidget#screenshotPin {background:white; border:1px solid #cbd5e1;}
-            QToolButton {background:transparent; border:1px solid transparent;
-                         border-radius:4px; padding:2px;}
-            QToolButton:hover {background:#edf3fa; border-color:#dbe1e8;}
-            QToolButton#pinDrag {background:#f1f5f9; border-color:#dbe1e8;}
-            QToolButton#pinClose:hover {background:#fee2e2;}
+            QWidget#screenshotPin {background:#17191e; border:none;}
         """)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        tools = QWidget(self)
-        tools.setFixedHeight(34)
-        row = QHBoxLayout(tools)
-        row.setContentsMargins(4, 3, 4, 3)
-        row.setSpacing(4)
-        from ui.screenshot_toolbar import tool_icon
-        self.drag_handle = _PinDragHandle(self)
-        self.drag_handle.setObjectName("pinDrag")
-        self.drag_handle.setIcon(tool_icon("hand"))
-        self.drag_handle.setFixedSize(40, 28)
-        row.addWidget(self.drag_handle)
-        row.addStretch()
-        self.zoom_out_button = QToolButton(self)
-        self.zoom_in_button = QToolButton(self)
-        self.fit_button = QToolButton(self)
-        for button, key, callback in (
-                (self.zoom_out_button, "zoom_out", lambda: self.zoom(-120)),
-                (self.zoom_in_button, "zoom_in", lambda: self.zoom(120)),
-                (self.fit_button, "fit", self.fit_image)):
-            button.setIcon(tool_icon(key))
-            button.clicked.connect(callback)
-            row.addWidget(button)
-        self.copy_button = QToolButton(self)
-        self.copy_button.setIcon(tool_icon("copy"))
-        self.copy_button.clicked.connect(self.copy_image)
-        row.addWidget(self.copy_button)
-        self.close_button = QToolButton(self)
-        self.close_button.setObjectName("pinClose")
-        self.close_button.setIcon(tool_icon("cancel"))
-        self.close_button.clicked.connect(self.close)
-        row.addWidget(self.close_button)
-        controls = (self.zoom_out_button, self.zoom_in_button, self.fit_button,
-                    self.copy_button, self.close_button)
-        for button in (self.drag_handle, *controls):
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setIconSize(QSize(22, 22))
-        for button in controls:
-            button.setFixedSize(28, 28)
-        layout.addWidget(tools)
+        from ui.screenshot_toolbar import STYLE, tool_icon
+        from ui.screenshot_preferences import preferences
+        self.preferences = preferences()
+        self.context_menu = QMenu(self)
+        self.context_menu.setStyleSheet(STYLE)
+        self.context_menu.setToolTipsVisible(True)
+        self.actions = {}
+        for key, callback in (
+                ("zoom_out", lambda: self.zoom(-120)),
+                ("zoom_in", lambda: self.zoom(120)),
+                ("fullscreen", self.toggle_fullscreen),
+                ("copy", self.copy_image),
+                ("minimize", self.showMinimized),
+                ("cancel", self.close)):
+            if key in ("fullscreen", "cancel"):
+                self.context_menu.addSeparator()
+            action = QAction(tool_icon(key), "", self)
+            action.setObjectName("pin_" + key)
+            action.setIconVisibleInMenu(True)
+            action.triggered.connect(callback)
+            self.context_menu.addAction(action)
+            self.actions[key] = action
+        self.preferences.changed.connect(self.refresh_language)
         self.scroll = QScrollArea(self)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
-        self.scroll.setStyleSheet("QScrollArea {background:#f8fafc; border:none;}")
+        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget {background:#17191e;border:none;}")
         self.view = _PinnedImageView(self)
         self.scroll.setWidget(self.view)
         self.scroll.viewport().installEventFilter(self)
+        self.view.installEventFilter(self)
+        for surface in (self.scroll, self.scroll.verticalScrollBar(), self.scroll.horizontalScrollBar()):
+            surface.installEventFilter(self)
+            surface.setMouseTracking(True)
+        self.view.setMouseTracking(True)
+        self.scroll.viewport().setMouseTracking(True)
+        self.setMouseTracking(True)
         self._navigation = _ImageViewNavigation(self, self.scroll, self.view)
         layout.addWidget(self.scroll)
-        footer = QHBoxLayout()
-        footer.setContentsMargins(0, 0, 0, 0)
-        footer.addStretch()
-        self.resize_grip = QSizeGrip(self)
-        self.resize_grip.setFixedSize(14, 14)
-        footer.addWidget(self.resize_grip)
-        layout.addLayout(footer)
-        self.setMinimumSize(250, 100)
+        self.setMinimumSize(212, 70)
+        self.installEventFilter(self)
         if locale is not None:
             locale.languageChanged.connect(self.refresh_language)
         self.refresh_language()
@@ -598,24 +584,46 @@ class ScreenshotPin(QWidget):
         available = screen.availableGeometry()
         width = min(self.image.width(), max(120, int(available.width() * .65)))
         height = round(self.image.height() * width / self.image.width())
-        self.resize(max(250, width + 2), max(100, min(height + 50, int(available.height() * .7))))
+        self.resize(max(212, width), max(70, min(height, int(available.height() * .7))))
         self._resize_image()
         self.move(available.center() - self.rect().center())
 
+    def show_context_menu(self, position):
+        self._drag_offset = None
+        self.view.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.refresh_language()
+        self.context_menu.popup(position)
+
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+            if self._normal_view:
+                geometry, self._zoom, self._fit_width = self._normal_view
+                self.setGeometry(geometry)
+                self._normal_view = None
+        else:
+            self._normal_view = (self.geometry(), self._zoom, self._fit_width)
+            self.showFullScreen()
+            self._fit_width = True
+        self._resize_image()
+
     def refresh_language(self):
         self.setWindowTitle(screenshot_text("pin", self.locale))
-        self.setToolTip(screenshot_text("pin_hint", self.locale))
-        for button, key in ((self.drag_handle, "pin_drag"), (self.copy_button, "copy"),
-                            (self.close_button, "pin_close"), (self.zoom_in_button, "zoom_in"),
-                            (self.zoom_out_button, "zoom_out"), (self.fit_button, "fit")):
-            button.setToolTip(screenshot_text(key, self.locale))
-            button.setAccessibleName(screenshot_text(key, self.locale))
-        self.resize_grip.setToolTip(screenshot_text("resize_window", self.locale))
-        self.resize_grip.setAccessibleName(self.resize_grip.toolTip())
+        bindings = self.preferences.value.get("pin_keys", {"cancel": ["Esc"]})
+        for key, action in self.actions.items():
+            label = screenshot_text("pin_close" if key == "cancel" else key, self.locale)
+            keys = bindings.get(key, [])
+            # Display bindings without installing QAction shortcuts: pin keys
+            # remain local and are dispatched once by keyPressEvent.
+            action.setText(label + ("\t" + " / ".join(keys) if keys else ""))
+            action.setToolTip(label)
+        self.context_menu.setAccessibleName(self.windowTitle())
 
     def _resize_image(self):
         if self._fit_width:
-            self._zoom = min(1., max(1, self.scroll.viewport().width() - 2) / self.image.width())
+            self._zoom = max(1, self.scroll.viewport().width()) / self.image.width()
+            if self.isFullScreen() and self.image.height()/self.image.width() < 2:
+                self._zoom = min(self._zoom, self.scroll.viewport().height()/self.image.height())
         width = max(1, round(self.image.width() * self._zoom))
         height = max(1, round(self.image.height() * self._zoom))
         self.view.setFixedSize(width, height)
@@ -627,6 +635,43 @@ class ScreenshotPin(QWidget):
     def eventFilter(self, watched, event):
         if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
             self._resize_image()
+        surfaces = (self, self.view, self.scroll.viewport())
+        if watched in surfaces and event.type() == QEvent.Type.ContextMenu:
+            self.show_context_menu(event.globalPos())
+            event.accept()
+            return True
+        if (watched in surfaces and event.type() == QEvent.Type.MouseButtonDblClick
+                and event.button() == Qt.MouseButton.LeftButton):
+            self._drag_offset = None
+            self.toggle_fullscreen()
+            event.accept()
+            return True
+        bars = (self.scroll.verticalScrollBar(), self.scroll.horizontalScrollBar())
+        if watched in (*surfaces, self.scroll, *bars) and event.type() in (
+                QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress) and not self.isFullScreen():
+            point = self.mapFromGlobal(event.globalPosition().toPoint())
+            edges = Qt.Edge(0)
+            if point.x() < 5:
+                edges |= Qt.Edge.LeftEdge
+            elif point.x() >= self.width()-5:
+                edges |= Qt.Edge.RightEdge
+            if point.y() < 5:
+                edges |= Qt.Edge.TopEdge
+            elif point.y() >= self.height()-5:
+                edges |= Qt.Edge.BottomEdge
+            horizontal = bool(edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge))
+            vertical = bool(edges & (Qt.Edge.TopEdge | Qt.Edge.BottomEdge))
+            if horizontal and vertical:
+                diagonal = bool(edges & Qt.Edge.LeftEdge) == bool(edges & Qt.Edge.TopEdge)
+                cursor = Qt.CursorShape.SizeFDiagCursor if diagonal else Qt.CursorShape.SizeBDiagCursor
+            else:
+                cursor = (Qt.CursorShape.SizeHorCursor if horizontal else Qt.CursorShape.SizeVerCursor
+                          if vertical else Qt.CursorShape.ArrowCursor if watched in bars
+                          else Qt.CursorShape.OpenHandCursor)
+            watched.setCursor(cursor)
+            if edges and event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                if self.windowHandle() and self.windowHandle().startSystemResize(edges):
+                    return True
         return super().eventFilter(watched, event)
 
     def zoom(self, delta, anchor=None):
@@ -634,6 +679,10 @@ class ScreenshotPin(QWidget):
             self._fit_width = False
             self._zoom = max(.05, min(4., self._zoom * _zoom_factor(delta)))
             _resize_at_pointer(self.scroll, self.view, self._resize_image, anchor)
+            if not self.isFullScreen():
+                screen = self.screen().availableGeometry()
+                self.resize(min(screen.width(), max(212, self.view.width())),
+                            min(screen.height(), max(70, self.view.height())))
 
     def copy_image(self):
         try:
@@ -641,17 +690,18 @@ class ScreenshotPin(QWidget):
             if clipboard is None:
                 raise RuntimeError("clipboard unavailable")
             clipboard.setImage(self.image)
-            self.copy_button.setToolTip(screenshot_text("copied", self.locale))
+            self.actions["copy"].setToolTip(screenshot_text("copied", self.locale))
             return True
         except Exception as exc:
-            self.copy_button.setToolTip(screenshot_text("failed", self.locale).format(error=str(exc)))
+            self.actions["copy"].setToolTip(screenshot_text("failed", self.locale).format(error=str(exc)))
             return False
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:
-            self.close()
+            event.accept()
         elif event.button() == Qt.MouseButton.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+            if not self.isFullScreen():
+                self._drag_offset = event.globalPosition().toPoint() - self.pos()
             event.accept()
 
     def mouseMoveEvent(self, event):
@@ -663,9 +713,26 @@ class ScreenshotPin(QWidget):
         self._drag_offset = None
         event.accept()
 
+    def contextMenuEvent(self, event):
+        self.show_context_menu(event.globalPos())
+        event.accept()
+
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
-            self.close()
+        from ui.screenshot_preferences import portable
+        if event.isAutoRepeat():
+            event.accept()
+            return
+        key = portable(QKeySequence(event.keyCombination()))
+        command = next((name for name, keys in self.preferences.value.get(
+            "pin_keys", {"cancel": ["Esc"]}).items() if key in keys), None)
+        if self.isFullScreen() and (command == "cancel" or event.key() == Qt.Key.Key_Escape):
+            self.toggle_fullscreen()
+        else:
+            action = self.actions.get(command)
+            if action:
+                action.trigger()
+            else:
+                super().keyPressEvent(event)
 
     def closeEvent(self, event):
         self.closed.emit(self)
@@ -691,6 +758,7 @@ class ScreenshotEditor(QWidget):
         self._closing = False
         self._text_box = None
         self._selection_worker = None
+        self._copy_popup = None
         self._actions = {}
         self._text_widgets = {}
         self.canvas = ScreenshotCanvas(self.document)
@@ -701,7 +769,8 @@ class ScreenshotEditor(QWidget):
         self.toolbar = CaptureToolbar(locale, text_selection_enabled=True, zoom_enabled=True)
         self.toolbar.toolChanged.connect(self._set_tool)
         self.canvas.selectionRequested.connect(lambda: self.toolbar.select_tool("select"))
-        self.toolbar.optionChanged.connect(lambda attr, value: setattr(self.canvas, attr, value))
+        self.toolbar.optionChanged.connect(self._set_option)
+        self.canvas.font_size = self.toolbar.spins["font"].value()
         self.toolbar.invoked.connect(self._invoke)
         self._actions = self.toolbar.actions
         # Compatibility actions remain available for isolated checks, not on the toolbar.
@@ -714,6 +783,12 @@ class ScreenshotEditor(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll.setWidget(self.canvas)
+        from ui.screenshot_quick_copy import TextCopyPopup
+        self._copy_popup = TextCopyPopup(self, self._copy_selected_text, locale)
+        QApplication.instance().installEventFilter(self)
+        self.canvas.textSelectionChanged.connect(self._update_quick_copy)
+        self.scroll.horizontalScrollBar().valueChanged.connect(self._update_quick_copy)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._update_quick_copy)
         self._navigation = _ImageViewNavigation(self, self.scroll, self.canvas)
         self.scroll.setStyleSheet("QScrollArea {background:#eef2f6; border:none;}")
         layout.addWidget(self.scroll, 1)
@@ -753,12 +828,24 @@ class ScreenshotEditor(QWidget):
         self.privacy.setText(self.tr_key("privacy"))
         self.canvas.setAccessibleName(self.tr_key("title"))
         self.toolbar.refresh_language()
+        self._copy_popup.refresh_language()
         self.toolbar.set_destination(self.action_id)
         self._text_layer_labels()
         self.scroll.setToolTip(self.tr_key("view_navigation"))
         self._update_state()
 
     def _invoke(self, key):
+        if key in ("edit_toolbar", "keyboard_shortcuts", "interaction_settings"):
+            from ui.screenshot_preferences import preferences
+            preferences().open(self.locale, {"edit_toolbar": 0, "keyboard_shortcuts": 1,
+                                            "interaction_settings": 2}[key])
+            return
+        if key == "match_font":
+            self._match_font()
+            return
+        if key in ("undo", "redo"):
+            self._history(key == "redo")
+            return
         commands = {
             "undo": lambda: self._history(False), "redo": lambda: self._history(True),
             "save": self.save_image, "save_as": lambda: self.save_image(True),
@@ -768,6 +855,7 @@ class ScreenshotEditor(QWidget):
             "pin": self.pin_image, "done": self.finish,
             "cancel": self.close,
             "fit": self.fit_image, "actual": lambda: self.canvas.set_scale(1),
+            "open_save_dir": self._open_save_dir,
             "help": lambda: self.toolbar.set_status(self.tr_key("compact_help")),
         }
         if key in commands:
@@ -802,8 +890,45 @@ class ScreenshotEditor(QWidget):
                 self.canvas.scale * _zoom_factor(delta)), anchor)
 
     def _set_tool(self, key):
+        self._commit_text()
         self.canvas.set_tool(key)
         self._text_layer_labels()
+
+    def _update_quick_copy(self, *_args):
+        if self._copy_popup is None:
+            return
+        layer = self.canvas.text_layer
+        inactive = (QApplication.platformName() != "offscreen" and
+                    QApplication.applicationState() != Qt.ApplicationState.ApplicationActive)
+        if self._closing or not self.isVisible() or inactive or self.canvas.tool != "select" or self.canvas._text_dragging or layer is None:
+            self._copy_popup.hide()
+            return
+        viewport = self.scroll.viewport()
+        origin = self.canvas.mapToGlobal(QPoint(0, 0))
+        bounds = QRect(viewport.mapToGlobal(QPoint(0, 0)), viewport.size())
+        crop, scale = self.document.crop, self.canvas.scale
+        boxes = [QRectF(origin.x()+(b.left()-crop.x())*scale,
+                        origin.y()+(b.top()-crop.y())*scale, b.width()*scale, b.height()*scale)
+                 .intersected(QRectF(bounds)) for b in layer.selected_boxes()]
+        self._copy_popup.show_for(boxes, bounds)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._update_quick_copy()
+
+    def eventFilter(self, watched, event):
+        if watched is self.canvas and event.type() == QEvent.Type.MouseButtonPress:
+            self._commit_text()
+        if watched is QApplication.instance() and event.type() == QEvent.Type.ApplicationStateChange:
+            if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+                self._copy_popup.hide()
+            else:
+                QTimer.singleShot(0, self._update_quick_copy)
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_quick_copy()
 
     def _text_layer_labels(self):
         selecting = self.canvas.text_layer is not None and self.canvas.tool == "select"
@@ -811,9 +936,12 @@ class ScreenshotEditor(QWidget):
         self._actions["copy"].setText(self.tr_key("text_select_copy" if selecting else "copy"))
 
     def _invalidate_text_layer(self):
+        if self._copy_popup is not None:
+            self._copy_popup.hide()
         self.canvas.text_layer = None
         self.canvas._text_dragging = False
-        self.canvas.setCursor(Qt.CursorShape.ArrowCursor if self.canvas.tool == "select" else Qt.CursorShape.CrossCursor)
+        from ui.screenshot_interaction import tool_cursor
+        self.canvas.setCursor(tool_cursor(self.canvas.tool, self.canvas.devicePixelRatioF()))
         worker, self._selection_worker = self._selection_worker, None
         if worker is not None:
             worker.cancelled.set()
@@ -879,6 +1007,9 @@ class ScreenshotEditor(QWidget):
         return True
 
     def _history(self, redo):
+        if self._text_box is not None:
+            (self._text_box.redo if redo else self._text_box.undo)()
+            return
         self.canvas._points = []
         self.canvas.selection = None
         (self.document.redo if redo else self.document.undo)()
@@ -896,6 +1027,9 @@ class ScreenshotEditor(QWidget):
     def _add_text(self, point):
         from ui.screenshot_toolbar import InlineTextBox
         self._commit_text()
+        if self.canvas.tool == "select":
+            # Reopening an annotation must also expose its live text parameters.
+            self.toolbar.select_tool("text")
         index = None
         for i in range(len(self.document.annotations) - 1, -1, -1):
             a = self.document.annotations[i]
@@ -907,7 +1041,10 @@ class ScreenshotEditor(QWidget):
                     point = QPointF(x, y)
                     break
         annotation = self.document.annotations[index] if index is not None else self.canvas.annotation([point])
+        if index is None:
+            annotation = self._sized_annotation(annotation, point, self.canvas.text_layer)
         box = InlineTextBox(self.canvas, annotation.text, font_size=max(8, round(annotation.font_size * self.canvas.scale)))
+        self._prepare_text_box(box, annotation, point, self.canvas.scale)
         x = round((point.x() - self.document.crop.x()) * self.canvas.scale)
         y = round((point.y() - self.document.crop.y()) * self.canvas.scale)
         box.setGeometry(max(0, min(x, self.canvas.width() - 100)),
@@ -917,9 +1054,10 @@ class ScreenshotEditor(QWidget):
             self._text_box = None
             from dataclasses import replace
             if index is not None:
-                self.document.replace_annotation(index, replace(annotation, text=text) if text.strip() else None)
+                self.document.replace_annotation(index, replace(box.edit_annotation, text=text) if text.strip() else None)
             elif text.strip():
-                self.document.add(replace(annotation, text=text))
+                self.document.add(replace(box.edit_annotation, text=text))
+            self._remember_font(box.edit_annotation.font_size)
             self.canvas.refresh()
         box.committed.connect(complete)
         box.discarded.connect(lambda: setattr(self, "_text_box", None))
@@ -931,6 +1069,68 @@ class ScreenshotEditor(QWidget):
     def _commit_text(self):
         if self._text_box is not None:
             self._text_box.commit()
+
+    def _set_option(self, attr, value):
+        state = getattr(self, "canvas", self)
+        setattr(state, attr, value)
+        if self._text_box is not None and attr in ("font_size", "color"):
+            from dataclasses import replace
+            box = self._text_box
+            box.edit_annotation = replace(box.edit_annotation, **{attr: value})
+            box.update_style(box.edit_annotation.font_size * box.display_scale, box.edit_annotation.color)
+
+    def _sized_annotation(self, annotation, point, layer=None):
+        from dataclasses import replace
+        from ui.screenshot_preferences import preferences
+        from ui.screenshot_interaction import estimate_font_size
+        annotation = replace(annotation, kind="text")
+        if preferences().value.get("auto_font", True):
+            size = estimate_font_size(self.document.base, point, annotation.font_size, layer)
+            annotation = replace(annotation, font_size=size)
+        return annotation
+
+    def _prepare_text_box(self, box, annotation, point, scale):
+        box.toolbar, box.editing_owner = self.toolbar, self
+        box.edit_annotation, box.image_point, box.display_scale = annotation, point, scale
+        box.update_style(annotation.font_size * scale, annotation.color)
+        state = getattr(self, "canvas", self)
+        state.font_size, state.color = annotation.font_size, annotation.color
+        self.toolbar.spins["font"].blockSignals(True)
+        self.toolbar.spins["font"].setValue(annotation.font_size)
+        self.toolbar.spins["font"].blockSignals(False)
+        box.undoAvailable.connect(self._actions["undo"].setEnabled)
+        box.redoAvailable.connect(self._actions["redo"].setEnabled)
+        self._actions["undo"].setEnabled(box.document().isUndoAvailable())
+        self._actions["redo"].setEnabled(box.document().isRedoAvailable())
+
+    def _match_font(self):
+        if self._text_box is None:
+            self._status("match_font_pick")
+            return
+        from ui.screenshot_interaction import estimate_font_size
+        box = self._text_box
+        layer = getattr(getattr(self, "canvas", self), "text_layer", getattr(self, "_text_layer", None))
+        size = estimate_font_size(self.document.base, box.image_point, box.edit_annotation.font_size, layer)
+        self.toolbar.spins["font"].setValue(size)
+        self._set_option("font_size", size)
+        box.setFocus()
+
+    def _remember_font(self, size):
+        from ui.screenshot_preferences import preferences
+        store = preferences()
+        if store.value.get("font_size", 28) != size:
+            try:
+                store.update({"font_size": size})
+            except Exception:
+                self._status("font_save_failed")
+
+    def _open_save_dir(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from ui.screenshot_common import screenshot_file_path
+        target = Path(self.path_factory() if self.path_factory else screenshot_file_path())
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.parent))):
+            self._status("directory_failed")
 
     def _output_image(self):
         return self.document.render()
@@ -994,29 +1194,20 @@ class ScreenshotEditor(QWidget):
             self.close()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
-            self.close()
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.finish()
-        elif event.matches(QKeySequence.StandardKey.Undo):
-            self._history(False)
-        elif event.matches(QKeySequence.StandardKey.Redo):
-            self._history(True)
-        elif event.matches(QKeySequence.StandardKey.Copy):
-            self._commit_text()
-            if not self._copy_selected_text():
-                self.copy_image()
-        elif (event.matches(QKeySequence.StandardKey.SelectAll)
+        if self.toolbar.handle_key(event):
+            return
+        if (event.matches(QKeySequence.StandardKey.SelectAll)
               and self.canvas.tool == "select" and self.canvas.text_layer is not None):
             self.canvas.text_layer.select_all()
             self.canvas.update()
-        elif event.matches(QKeySequence.StandardKey.Save):
-            self.save_image()
+            self._update_quick_copy()
         else:
             super().keyPressEvent(event)
 
     def closeEvent(self, event):
         self._closing = True
+        QApplication.instance().removeEventFilter(self)
+        self._copy_popup.close()
         self._invalidate_text_layer()
         if self._text_box is not None:
             self._text_box.discard()

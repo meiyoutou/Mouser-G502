@@ -1,20 +1,22 @@
 """Compact, original line-icon controls shared by screenshot surfaces."""
 from functools import lru_cache
 
-from PySide6.QtCore import Qt, QSize, QPointF, Signal
+from PySide6.QtCore import Qt, QSize, QPointF, QRect, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QIcon, QPainter, QPainterPath,
-    QPen, QPixmap, QKeySequence,
+    QPen, QPixmap, QKeySequence, QFontMetricsF,
 )
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QToolButton, QMenu, QLabel, QSpinBox,
-    QPlainTextEdit, QAbstractSpinBox,
+    QPlainTextEdit, QAbstractSpinBox, QApplication,
+    QStyle, QStyleOptionToolButton, QStylePainter,
 )
 from ui.screenshot_locale import screenshot_text
 
 
 ICON_SIZE = 22
 BUTTON_SIZE = 34
+MENU_WIDTH = 14
 
 
 def _draw_icon(p, key, color):
@@ -142,6 +144,18 @@ def _draw_icon(p, key, color):
                               (4, 20, 5, -5), (20, 20, -5, -5)):
             p.drawLine(x, y, x + dx, y)
             p.drawLine(x, y, x, y + dy)
+    elif key == "fullscreen":
+        for x, y, dx, dy in ((3, 3, 6, 6), (21, 3, -6, 6),
+                              (3, 21, 6, -6), (21, 21, -6, -6)):
+            p.drawLine(x, y, x+dx, y)
+            p.drawLine(x, y, x, y+dy)
+    elif key == "minimize":
+        p.drawLine(5, 17, 19, 17)
+    elif key in ("edit_toolbar", "keyboard_shortcuts", "interaction_settings"):
+        for y, x in ((6, 9), (12, 16), (18, 7)):
+            p.drawLine(4, y, 20, y)
+            p.setBrush(QColor("white"))
+            p.drawEllipse(QPointF(x, y), 2, 2)
     elif key in ("zoom_in", "zoom_out"):
         p.drawEllipse(3, 3, 13, 13)
         p.drawLine(15, 15, 21, 21)
@@ -189,6 +203,8 @@ QToolButton:hover {background: #edf3fa;}
 QToolButton:checked {background: #deedff; color: #1677ff;}
 QToolButton:disabled {color: #cbd5e1;}
 QToolButton::menu-indicator {image: none; width: 0px;}
+QToolButton::menu-button {border: none; width: 14px; background: transparent;}
+QToolButton::menu-arrow {image: none;}
 QToolButton#screenshot_done {background: #1677ff; color: white; padding: 5px;}
 QToolButton#screenshot_done:hover {background: #0964db;}
 QLabel {color: #64748b; background: transparent; border: none;}
@@ -197,6 +213,42 @@ QMenu {color: #334155; background: white; border: 1px solid #dbe1e8; padding: 4p
 QMenu::item {padding: 7px 20px;}
 QMenu::item:selected {background: #deedff;}
 """
+
+
+class _MenuToolButton(QToolButton):
+    """Keep Qt's popup behavior, with an explicit icon and small right chevron."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(BUTTON_SIZE + MENU_WIDTH, BUTTON_SIZE)
+
+    def paintEvent(self, event):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        option.icon = QIcon()
+        option.text = ""
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, option)
+        main = QRect(0, 0, BUTTON_SIZE, self.height())
+        arrow = QRect(BUTTON_SIZE, 0, MENU_WIDTH, self.height())
+        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+            main.moveRight(self.width()-1)
+            arrow.moveLeft(0)
+        mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+        icon_rect = QRect(0, 0, ICON_SIZE, ICON_SIZE)
+        icon_rect.moveCenter(main.center())
+        self.icon().paint(painter, icon_rect, Qt.AlignmentFlag.AlignCenter, mode,
+                          QIcon.State.On if self.isChecked() else QIcon.State.Off)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#475569" if self.isEnabled() else "#b8c2ce"), 1.5,
+                            Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.RoundJoin))
+        center = QPointF(arrow.x() + arrow.width()/2, self.height()/2)
+        path = QPainterPath(center + QPointF(-2.5, -1.25))
+        path.lineTo(center + QPointF(0, 1.25))
+        path.lineTo(center + QPointF(2.5, -1.25))
+        painter.drawPath(path)
+        painter.end()
 
 
 class CaptureToolbar(QWidget):
@@ -214,10 +266,13 @@ class CaptureToolbar(QWidget):
         self._relayout = None
         self._destination_action = None
         self.native_selection = False
+        self.allow_view_commands = zoom_enabled
+        self.scroll_enabled = scroll_enabled
+        self.text_selection_enabled = scroll_enabled if text_selection_enabled is None else text_selection_enabled
+        from ui.screenshot_preferences import preferences
+        self.preferences = preferences()
         self.user_positioned = False
         self._toolbar_drag = None
-        if text_selection_enabled is None:
-            text_selection_enabled = scroll_enabled
         if floating:
             self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                                 | Qt.WindowType.WindowStaysOnTopHint)
@@ -240,39 +295,18 @@ class CaptureToolbar(QWidget):
             action = self._action(key, tool=True)
             self.group.addAction(action)
         self._action("scroll").setEnabled(scroll_enabled)
-        main_tools = ("select",) + (("hand",) if scroll_enabled else ()) + ("shape", "arrow", "pen", "mosaic", "undo") + (
-                      ("zoom_out", "zoom_in") if zoom_enabled else ()) + (
-                      "scroll", "pin", "save", "more", "cancel", "done")
-        for key in main_tools:
-            # A finished long image cannot start a second live scrolling capture.
-            if key == "scroll" and not scroll_enabled:
-                continue
-            button = QToolButton()
-            button.setObjectName("screenshot_" + key)
-            button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
-            button.setFixedSize(BUTTON_SIZE, BUTTON_SIZE)
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            if key == "shape":
-                button.setIcon(tool_icon("shape"))
-                menu = QMenu(button)
-                for shape in ("rect", "ellipse"):
-                    menu.addAction(self.actions[shape])
-                button.setMenu(menu)
-                button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-            elif key == "more":
-                button.setIcon(tool_icon("more"))
-                self.more = QMenu(button)
-                extras = ("text", "redact", "redo") + (("text_select",) if text_selection_enabled else ()) + (
-                    "copy", "save_as", "fit", "actual", "help")
-                for extra in extras:
-                    self.more.addAction(self.actions.get(extra) or self._action(extra))
-                button.setMenu(self.more)
-                button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-            else:
-                button.setDefaultAction(self.actions.get(key) or self._action(key))
-            row.addWidget(button)
-            self.buttons[key] = button
+        from ui.screenshot_preferences import COMMANDS, DEFAULT_BAR
+        for key in (*COMMANDS, "open_save_dir", "edit_toolbar", "keyboard_shortcuts", "interaction_settings", "help"):
+            if key not in self.actions:
+                self._action(key)
+        self.actions["scroll"].setEnabled(scroll_enabled)
+        self.row = row
+        self.more = QMenu(self)
+        self.save_menu = QMenu(self)
+        self.save_menu.addAction(self.actions["save_as"])
+        self.save_menu.addAction(self.actions["open_save_dir"])
+        self._build_buttons(self.preferences.value.get("toolbar", DEFAULT_BAR))
+        self.preferences.changed.connect(self._preferences_changed)
         self.options = QWidget()
         self.option_layout = QHBoxLayout(self.options)
         self.option_layout.setContentsMargins(4, 2, 4, 2)
@@ -304,7 +338,7 @@ class CaptureToolbar(QWidget):
             self.stroke_buttons.append(button)
         self.labels, self.spins = {}, {}
         for key, attr, lo, hi, value in (("width", "stroke", 1, 30, 4),
-                                        ("font", "font_size", 8, 96, 28),
+                                        ("font", "font_size", 8, 144, self.preferences.value.get("font_size", 28)),
                                         ("block", "block", 4, 80, 16)):
             label = QLabel()
             spin = QSpinBox()
@@ -317,6 +351,10 @@ class CaptureToolbar(QWidget):
             self.option_layout.addWidget(label)
             self.option_layout.addWidget(spin)
             self.labels[key], self.spins[key] = label, spin
+        self.match_font = QToolButton()
+        self.match_font.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.match_font.clicked.connect(lambda: self.invoked.emit("match_font"))
+        self.option_layout.addWidget(self.match_font)
         self.option_layout.addStretch()
         self.root_layout.addWidget(self.options)
         self.note = QLabel()
@@ -330,6 +368,110 @@ class CaptureToolbar(QWidget):
             locale.languageChanged.connect(self.refresh_language)
         self.refresh_language()
         self.select_tool("select", emit=False)
+
+    def _available(self, key):
+        return (key != "text_select" or self.text_selection_enabled) and (key != "hand" or self.scroll_enabled) and (key != "scroll" or self.scroll_enabled) and (
+            key not in ("zoom_in", "zoom_out", "fit", "actual") or self.allow_view_commands)
+
+    def _build_buttons(self, configured):
+        for button in self.buttons.values():
+            self.row.removeWidget(button)
+            button.deleteLater()
+        self.buttons = {}
+        self.more.clear()
+        self.save_menu.removeAction(self.actions["save"])
+        allowed = {*self.actions, "shape"} - {"auto_window", "magnifier", "window_next", "window_previous", "save_as", "open_save_dir",
+                  "edit_toolbar", "keyboard_shortcuts", "interaction_settings", "done", "cancel",
+                  "crop", "help"}
+        main_tools = list(dict.fromkeys(k for k in configured if k in allowed and self._available(k)))
+        main_tools += ["more", "cancel", "done"]
+        for key in main_tools:
+            button = _MenuToolButton() if key in ("shape", "save") else QToolButton()
+            button.setObjectName("screenshot_" + key)
+            button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+            if key not in ("shape", "save"):
+                button.setFixedSize(BUTTON_SIZE, BUTTON_SIZE)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            if key == "shape":
+                button.setIcon(tool_icon("shape"))
+                menu = QMenu(button)
+                for shape in ("rect", "ellipse"):
+                    menu.addAction(self.actions[shape])
+                button.setMenu(menu)
+                button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            elif key == "more":
+                button.setIcon(tool_icon("more"))
+                button.setMenu(self.more)
+                button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            elif key == "save":
+                button.setDefaultAction(self.actions[key])
+                button.setMenu(self.save_menu)
+                button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+            else:
+                button.setDefaultAction(self.actions.get(key) or self._action(key))
+            self.row.addWidget(button)
+            self.buttons[key] = button
+        represented = set(main_tools)
+        if "shape" in represented:
+            represented.update(("rect", "ellipse"))
+        for key in ("shape", "text", "redact", "redo", "text_select", "copy", "save",
+                    "select", "hand", "rect", "ellipse", "arrow", "pen", "mosaic",
+                    "undo", "scroll", "pin", "zoom_in", "zoom_out", "fit", "actual"):
+            if key in represented or not self._available(key):
+                continue
+            if key == "shape":
+                continue
+            if key == "save":
+                self.save_menu.setTitle(screenshot_text("save", self.locale))
+                self.save_menu.setIcon(tool_icon("save"))
+                self.more.addMenu(self.save_menu)
+                self.save_menu.insertAction(self.actions["save_as"], self.actions["save"])
+            else:
+                self.more.addAction(self.actions[key])
+        self.more.addSeparator()
+        for key in ("edit_toolbar", "keyboard_shortcuts", "interaction_settings", "help"):
+            self.more.addAction(self.actions[key])
+
+    def _preferences_changed(self):
+        from ui.screenshot_preferences import DEFAULT_BAR
+        self._build_buttons(self.preferences.value.get("toolbar", DEFAULT_BAR))
+        self.refresh_language()
+        self.select_tool(self.tool, emit=False)
+        if self._relayout:
+            self._relayout()
+
+    def _refresh_shortcut_labels(self):
+        self.save_menu.setTitle(screenshot_text("save", self.locale))
+        for key, action in self.actions.items():
+            keys = self.preferences.keys(key)
+            label = action.text().split("\t")[0]
+            action.setText(label + ("\t" + " / ".join(keys) if keys else ""))
+            action.setToolTip(screenshot_text("pointer_hint" if key == "select" else key, self.locale)
+                              + (" · " + " / ".join(keys) if keys else ""))
+
+    def handle_key(self, event):
+        if self.native_selection:
+            return False
+        focus = QApplication.focusWidget()
+        # Text and numeric controls own their own undo/copy/typing shortcuts.
+        if focus is not None and (isinstance(focus, (QPlainTextEdit, QAbstractSpinBox))
+                                  or focus.inherits("QLineEdit")):
+            return False
+        from ui.screenshot_preferences import command_for_event, TOOLS
+        command = command_for_event(event)
+        if command in ("edit_toolbar", "keyboard_shortcuts", "interaction_settings"):
+            return False
+        if command and self._available(command):
+            action = self.actions.get(command)
+            if action is not None and action.isEnabled():
+                if command in TOOLS:
+                    self.select_tool(command)
+                else:
+                    self.invoked.emit(command)
+                event.accept()
+                return True
+        return False
 
     def _action(self, key, *, tool=False):
         action = QAction(tool_icon(key, "white" if key == "done" else "#475569"), "", self)
@@ -350,8 +492,10 @@ class CaptureToolbar(QWidget):
     def select_tool(self, key, *, emit=True):
         self.tool = key
         self.actions[key].setChecked(True)
-        self.buttons["shape"].setIcon(tool_icon(key if key in ("rect", "ellipse") else "shape"))
-        self.buttons["shape"].setStyleSheet("background:#deedff;" if key in ("rect", "ellipse") else "")
+        if "shape" in self.buttons:
+            self.buttons["shape"].setIcon(tool_icon(key if key in ("rect", "ellipse") else "shape"))
+            self.buttons["shape"].setStyleSheet("background:#deedff;" if key in ("rect", "ellipse") else "")
+        self.match_font.setVisible(key == "text")
         self.options.setVisible(key not in ("select", "hand"))
         for i, button in enumerate(self.colors):
             button.setVisible(key not in ("select", "hand", "mosaic"))
@@ -377,8 +521,11 @@ class CaptureToolbar(QWidget):
             if key == "hand":
                 button.setToolTip(screenshot_text(key, self.locale))
         for key in ("shape", "more"):
-            self.buttons[key].setToolTip(screenshot_text(key, self.locale))
-            self.buttons[key].setAccessibleName(screenshot_text(key, self.locale))
+            if key in self.buttons:
+                self.buttons[key].setToolTip(screenshot_text(key, self.locale))
+                self.buttons[key].setAccessibleName(screenshot_text(key, self.locale))
+        self.match_font.setText(screenshot_text("match_font", self.locale))
+        self.match_font.setToolTip(screenshot_text("match_font_hint", self.locale))
         for key, label in self.labels.items():
             label.setText(screenshot_text(key, self.locale))
         self.setWindowTitle(screenshot_text("title", self.locale))
@@ -390,6 +537,7 @@ class CaptureToolbar(QWidget):
             button.setAccessibleName(button.toolTip())
         if self._destination_action is not None:
             self.set_destination(self._destination_action)
+        self._refresh_shortcut_labels()
         self.adjustSize()
 
     def set_destination(self, action_id):
@@ -398,7 +546,8 @@ class CaptureToolbar(QWidget):
         key = "finish_copy" if action_id in SCREENSHOT_CLIPBOARD_ACTIONS else "finish_save"
         label = screenshot_text(key, self.locale)
         self.actions["done"].setText(label)
-        self.actions["done"].setToolTip(label + " · Enter")
+        keys = self.preferences.keys("done")
+        self.actions["done"].setToolTip(label + (" · " + " / ".join(keys) if keys else ""))
         self.buttons["done"].setAccessibleName(label)
         self.adjustSize()
 
@@ -415,19 +564,9 @@ class CaptureToolbar(QWidget):
             # image action if a live-selection toolbar happens to get focus.
             event.ignore()
             return
-        if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
-            self.invoked.emit("done")
-        elif event.key() == Qt.Key.Key_Escape:
+        if self.native_selection and event.key() == Qt.Key.Key_Escape:
             self.invoked.emit("cancel")
-        elif event.matches(QKeySequence.StandardKey.Undo):
-            self.invoked.emit("undo")
-        elif event.matches(QKeySequence.StandardKey.Redo):
-            self.invoked.emit("redo")
-        elif event.matches(QKeySequence.StandardKey.Copy):
-            self.invoked.emit("copy")
-        elif event.matches(QKeySequence.StandardKey.Save):
-            self.invoked.emit("save")
-        else:
+        elif not self.handle_key(event):
             super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
@@ -456,15 +595,19 @@ class CaptureToolbar(QWidget):
 
 
 class InlineTextBox(QPlainTextEdit):
-    """Enter inserts a line; Ctrl+Enter/focus-out commits; Esc discards text."""
+    """Enter inserts a line; Ctrl+Enter commits; parameter focus keeps the draft."""
     committed = Signal(str)
     discarded = Signal()
 
     def __init__(self, parent, text="", font_size=28):
         super().__init__(parent)
         self._ended = False
+        self.editing_owner = None
+        self.toolbar = None
         self.setObjectName("screenshotInlineText")
         self.setPlainText(text)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.textChanged.connect(self._fit_text)
         font = self.font()
         font.setPixelSize(font_size)
         self.setFont(font)
@@ -490,7 +633,26 @@ class InlineTextBox(QPlainTextEdit):
 
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
-        self.commit()
+        # Keep the draft alive across parameter controls, menus and app switches.
+        # The owner commits only on an explicit canvas/tool/output action.
+
+    def update_style(self, font_size, color):
+        font = self.font()
+        font.setPixelSize(max(8, round(font_size)))
+        self.setFont(font)
+        self.setStyleSheet("QPlainTextEdit {background:rgba(255,255,255,235); color:"
+                          + color + ";border:1px solid #1677ff;padding:3px;}")
+        self._fit_text()
+
+    def _fit_text(self):
+        if self._ended or self.parentWidget() is None:
+            return
+        metrics = QFontMetricsF(self.font())
+        lines = self.toPlainText().split("\n")
+        width = max((metrics.horizontalAdvance(line) for line in lines), default=0)+28
+        height = metrics.lineSpacing()*len(lines)+20
+        self.resize(min(max(180, round(width)), max(100, self.parentWidget().width()-self.x()-4)),
+                    min(max(70, round(height)), max(44, self.parentWidget().height()-self.y()-4)))
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:

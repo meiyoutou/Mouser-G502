@@ -438,6 +438,16 @@ if sys.platform == "win32":
             SendInput(len(release), (INPUT * len(release))(*release), sizeof(INPUT))
             raise RuntimeError("Windows blocked voice paste, possibly because the target has elevated permissions.")
 
+    def send_copy_checked():
+        """Explicit screenshot text-copy command; never invoked on mouse release."""
+        inputs = [_make_key_input(VK_CONTROL), _make_key_input(0x43),
+                  _make_key_input(0x43, KEYEVENTF_KEYUP), _make_key_input(VK_CONTROL, KEYEVENTF_KEYUP)]
+        sent = SendInput(len(inputs), (INPUT * len(inputs))(*inputs), sizeof(INPUT))
+        if sent != len(inputs):
+            release = [_make_key_input(0x43, KEYEVENTF_KEYUP), _make_key_input(VK_CONTROL, KEYEVENTF_KEYUP)]
+            SendInput(len(release), (INPUT * len(release))(*release), sizeof(INPUT))
+            raise RuntimeError("Windows blocked the text copy shortcut.")
+
     def _send_phased_alt_arrow(arrow_vk, hold_ms=50):
         # Some Chromium-based browsers silently drop batched VK-only SendInput chords;
         # phased modifier-down → key-tap → modifier-up with pauses is accepted reliably.

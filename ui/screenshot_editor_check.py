@@ -83,13 +83,14 @@ def run_check(path):
     pin = ScreenshotPin(expected, locale, clipboard_factory=lambda: clipboard)
     pin.show()
     app.processEvents()
-    assert pin.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    assert pin.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    assert pin.windowType() == Qt.WindowType.Window
     assert pin.image == expected
-    assert pin.drag_handle.isVisible() and not pin.drag_handle.icon().isNull()
-    assert pin.drag_handle.cursor().shape() == Qt.CursorShape.OpenHandCursor
+    assert not pin.context_menu.isVisible() and len(pin.actions) == 6
+    assert pin.view.cursor().shape() == Qt.CursorShape.OpenHandCursor
     pin.zoom(-120)
     assert pin.copy_image() and clipboard.image == expected
-    assert pin.copy_button.text() == "" and pin.close_button.text() == ""
+    assert not pin.toolTip()
     pin.close()
     long_image = QImage(930, 5991, QImage.Format.Format_RGB32)
     long_image.fill(QColor("#c8dff2"))
@@ -115,7 +116,7 @@ def run_check(path):
         "synthetic_image_only": True, "desktop_captured": False, "system_clipboard_changed": False,
         "config_loaded": False, "microphone_opened": False,
         "preview_export_clipboard_pin_pixels_match": True, "crop_mosaic_pixels_match": True,
-        "pin_hand_drag_handle": True, "pin_full_resolution_copy": True,
+        "pin_image_drag_context_menu": True, "pin_full_resolution_copy": True,
         "pin_scrollable_long_image": True, "copy_finish_no_automatic_pin": True,
         "scale_mapping": [0.5, 1, 1.25, 1.5, 2], "locales": ["en", "zh_CN", "zh_TW"],
     }
@@ -451,7 +452,8 @@ def run_compact_check(path):
     assert session._panes[1].cursor().shape() == Qt.CursorShape.ArrowCursor
     assert session.toolbar.buttons["select"].isChecked() and not handle.isChecked()
     assert not {"number", "reset_crop"} & session._actions.keys()
-    assert all(button.size() == QSize(34, 34) for button in session.toolbar.buttons.values())
+    assert all(button.size() == QSize(48 if key in ("shape", "save") else 34, 34)
+               for key, button in session.toolbar.buttons.items())
     assert "scroll" in session.toolbar.buttons and "pin" in session.toolbar.buttons
     assert "text" not in session.toolbar.buttons
     assert session._actions["text"] in session.toolbar.more.actions()
@@ -507,6 +509,8 @@ def run_compact_check(path):
         "default_arrow_pointer_no_reselection": True,
         "result_editor_pointer_no_crop": True,
     })
+    from ui.screenshot_quick_copy_check import run_quick_copy_checks
+    report.update(run_quick_copy_checks(Path(path).resolve().parent))
     Path(path).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 

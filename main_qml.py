@@ -74,6 +74,17 @@ def _prepare_windows_dll_search_paths():
 
 _prepare_windows_dll_search_paths()
 
+if __name__ == "__main__" and ("--check-input-modules" in sys.argv or "--keyboard-demo" in sys.argv):
+    from ui.input_modules_check import run_check as check_input_modules
+    flag = "--keyboard-demo" if "--keyboard-demo" in sys.argv else "--check-input-modules"
+    index = sys.argv.index(flag)
+    raise SystemExit(check_input_modules(sys.argv[index + 1], demo=flag == "--keyboard-demo"))
+
+if __name__ == "__main__" and "--check-screenshot-interaction" in sys.argv:
+    from ui.screenshot_interaction_check import run_check as check_screenshot_interaction
+    index = sys.argv.index("--check-screenshot-interaction")
+    raise SystemExit(check_screenshot_interaction(sys.argv[index + 1]))
+
 if __name__ == "__main__" and "--check-screenshot-components" in sys.argv:
     from ui.screenshot_component_check import run_check as check_screenshot_components
     index = sys.argv.index("--check-screenshot-components")
@@ -1140,7 +1151,7 @@ def _schedule_engine_start(engine, *, accessibility_granted: bool) -> bool:
     if accessibility_granted:
         QTimer.singleShot(0, lambda: (
             engine.start(),
-            print("[Mouser] Engine started -- remapping is active"),
+            print("[Mouser] Input modules initialized; mouse and keyboard states are independent"),
         ))
         return True
 
@@ -1250,11 +1261,19 @@ def main():
 
     _t6 = _time.perf_counter()
     # ── Engine (created but started AFTER UI is visible) ───────
-    engine = Engine()
+    # Do not construct MouseHook at all in keyboard-only mode.
+    engine = None
 
     _t7 = _time.perf_counter()
     # ── QML Backend ────────────────────────────────────────────
     backend = Backend(engine, root_dir=ROOT)
+    from core.input_modules import MouseRuntime
+    engine = MouseRuntime(Engine, backend.attach_mouse_engine,
+                          backend.mouseEnhancementEnabled, app)
+    from ui.screenshot_preferences import ScreenshotPreferences
+    app._mouser_screenshot_preferences = ScreenshotPreferences(
+        backend._cfg.get("settings", {}).get("screenshot_interaction", {}),
+        backend.save_screenshot_interaction, app)
     ui_state.appearanceMode = backend.appearanceMode
     backend.settingsChanged.connect(
         lambda: setattr(ui_state, "appearanceMode", backend.appearanceMode)
@@ -1318,6 +1337,25 @@ def main():
     app.aboutToQuit.connect(speech_controller.shutdown)
     set_speech_action_handler(speech_controller.request_action)
 
+    keyboard_service = None
+    if sys.platform == "win32":
+        from ui.keyboard_shortcuts import KeyboardService, ScreenshotKeysAdapter, keyboard_config
+        def dispatch_keyboard(action):
+            if action == "speech_to_text":
+                speech_controller.request_action(action)
+            else:
+                screenshot_controller.request_action(action)
+        keyboard_service = KeyboardService(
+            keyboard_config(backend._cfg.get("settings", {})), dispatch_keyboard,
+            backend.save_keyboard_shortcuts, lambda: app._mouser_screenshot_preferences,
+            parent=app)
+        app._mouser_screenshot_preferences.hotkeys = ScreenshotKeysAdapter(keyboard_service)
+        app.aboutToQuit.connect(keyboard_service.close)
+    app._mouser_keyboard_service = keyboard_service
+    backend.configure_input_modules(engine, keyboard_service)
+    if keyboard_service:
+        keyboard_service.start()
+
     # Settings lifetime is independent of hooks/voice/capture. Tray-only startup
     # does not create QML; safe hidden windows release after an idle grace period.
     from ui.settings_window import SettingsWindowController
@@ -1335,6 +1373,8 @@ def main():
         for key, value in values.items():
             qml_engine.rootContext().setContextProperty(key, value)
         qml_engine.load(QUrl.fromLocalFile(os.path.join(ROOT, "ui", "qml", "Main.qml")))
+        if not backend.mouseEnhancementEnabled and qml_engine.rootObjects():
+            qml_engine.rootObjects()[0].setProperty("currentPage", 5)
         return qml_engine
 
     settings_window = SettingsWindowController(create_settings_engine, app)
@@ -1435,14 +1475,36 @@ def main():
     toggle_action = QAction(locale_mgr.tr("tray.disable_remapping"), tray_menu)
 
     def toggle_remapping():
-        enabled = not engine.enabled
-        engine.set_enabled(enabled)
-        toggle_action.setText(
-            locale_mgr.tr("tray.disable_remapping") if enabled
-            else locale_mgr.tr("tray.enable_remapping"))
+        if engine.busy:
+            return
+        if engine.engine:
+            engine.engine.set_enabled(not engine.engine.enabled)
+            backend.inputModulesChanged.emit()
+        else:
+            backend.setMouseEnhancementEnabled(True)
+
+    def sync_mouse_toggle():
+        active = bool(engine.engine and engine.engine.enabled)
+        toggle_action.setText(locale_mgr.tr("tray.disable_remapping") if active
+                              else locale_mgr.tr("tray.enable_remapping"))
+        toggle_action.setEnabled(not engine.busy)
 
     toggle_action.triggered.connect(toggle_remapping)
     tray_menu.addAction(toggle_action)
+    backend.inputModulesChanged.connect(sync_mouse_toggle)
+    sync_mouse_toggle()
+
+    keyboard_action = QAction(tray_menu)
+    keyboard_action.setCheckable(True)
+    keyboard_action.triggered.connect(backend.setKeyboardShortcutsEnabled)
+    def sync_keyboard_toggle():
+        enabled = backend.keyboardShortcutsEnabled
+        keyboard_action.setText(locale_mgr.tr("keyboard.tray_on" if enabled else "keyboard.tray_off"))
+        keyboard_action.setChecked(enabled)
+        keyboard_action.setEnabled(bool(keyboard_service) and not backend.keyboardDialogOpen)
+    backend.inputModulesChanged.connect(sync_keyboard_toggle)
+    sync_keyboard_toggle()
+    tray_menu.addAction(keyboard_action)
 
     debug_action = QAction(locale_mgr.tr("tray.enable_debug"), tray_menu)
 
@@ -1494,9 +1556,8 @@ def main():
         open_release_action.setText(locale_mgr.tr("tray.open_latest_release"))
         sync_debug_action()
         # Re-sync toggle text based on current engine state
-        toggle_action.setText(
-            locale_mgr.tr("tray.disable_remapping") if engine.enabled
-            else locale_mgr.tr("tray.enable_remapping"))
+        sync_mouse_toggle()
+        sync_keyboard_toggle()
 
     def _save_language():
         """Persist the selected language to config.json."""

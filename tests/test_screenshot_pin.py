@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PIL import Image
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QWheelEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolButton, QSizeGrip
 
 from ui.locale_manager import LocaleManager
 from ui.screenshot_common import SCREENSHOT_FULL_CLIP, SCREENSHOT_FULL_FILE, pil_image_to_qimage
@@ -39,37 +39,41 @@ class FixedScreenshotTests(unittest.TestCase):
         self.addCleanup(pin.close)
         return pin
 
-    def test_fixed_result_has_hand_copy_close_and_does_not_steal_focus(self):
+    def test_fixed_result_has_menu_without_overlays_and_does_not_steal_focus(self):
         image = self.image()
         pin = self.pin(image)
         self.assertTrue(pin.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
-        self.assertTrue(pin.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.assertTrue(pin.windowFlags() & Qt.WindowType.Window)
+        self.assertEqual(pin.windowType(), Qt.WindowType.Window)
         self.assertTrue(pin.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
-        self.assertFalse(pin.drag_handle.icon().isNull())
-        self.assertFalse(pin.copy_button.icon().isNull())
-        self.assertFalse(pin.close_button.icon().isNull())
-        self.assertTrue(pin.drag_handle.isVisible())
+        self.assertEqual(tuple(pin.actions), ("zoom_out", "zoom_in", "fullscreen",
+                                             "copy", "minimize", "cancel"))
+        self.assertTrue(all(not action.icon().isNull() for action in pin.actions.values()))
+        self.assertFalse(pin.context_menu.isVisible())
+        self.assertEqual(pin.findChildren(QToolButton), [])
+        self.assertEqual(pin.findChildren(QSizeGrip), [])
+        self.assertEqual(pin.toolTip(), "")
         self.assertEqual(pin.image, image)
 
-    def test_hand_moves_window_without_modifying_pixels(self):
+    def test_image_drag_moves_window_without_modifying_pixels(self):
         pin = self.pin()
         before, image = pin.pos(), pin.image.copy()
         local = QPointF(10, 10)
-        start = pin.drag_handle.mapToGlobal(QPoint(10, 10))
+        start = pin.view.mapToGlobal(QPoint(10, 10))
         def mouse(kind, point, button, buttons):
             return QMouseEvent(kind, local, QPointF(point), button, buttons,
                                Qt.KeyboardModifier.NoModifier)
-        pin.drag_handle.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, start,
+        pin.view.mousePressEvent(mouse(QEvent.Type.MouseButtonPress, start,
             Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton))
-        self.assertEqual(pin.drag_handle.cursor().shape(), Qt.CursorShape.ClosedHandCursor)
+        self.assertEqual(pin.view.cursor().shape(), Qt.CursorShape.ClosedHandCursor)
         delta = QPoint(73, 41)
-        pin.drag_handle.mouseMoveEvent(mouse(QEvent.Type.MouseMove, start + delta,
+        pin.view.mouseMoveEvent(mouse(QEvent.Type.MouseMove, start + delta,
             Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton))
-        pin.drag_handle.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, start + delta,
+        pin.view.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, start + delta,
             Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton))
         self.assertEqual(pin.pos(), before + delta)
         self.assertIsNone(pin._drag_offset)
-        self.assertEqual(pin.drag_handle.cursor().shape(), Qt.CursorShape.OpenHandCursor)
+        self.assertEqual(pin.view.cursor().shape(), Qt.CursorShape.OpenHandCursor)
         self.assertEqual(pin.image, image)
 
     def test_long_image_scrolls_instead_of_becoming_an_unreadable_thin_strip(self):
@@ -92,7 +96,7 @@ class FixedScreenshotTests(unittest.TestCase):
         self.app.processEvents()
         with patch("ui.screenshot_text_selection.TextSelectionController.start") as selection, \
                 patch("ui.windows_screenshot.capture_virtual_desktop") as capture:
-            pin.copy_button.click()
+            pin.actions["copy"].trigger()
             selection.assert_not_called()
             capture.assert_not_called()
         self.assertEqual(self.clipboard.image, image)
@@ -113,11 +117,11 @@ class FixedScreenshotTests(unittest.TestCase):
         self.assertGreater(pin.view.width(), width)
         self.wheel(pin.scroll.viewport(), -120, Qt.KeyboardModifier.ControlModifier)
         self.assertAlmostEqual(pin.view.width(), width, delta=2)
-        pin.zoom_in_button.click()
+        pin.actions["zoom_in"].trigger()
         self.assertGreater(pin.view.width(), width)
-        pin.zoom_out_button.click()
+        pin.actions["zoom_out"].trigger()
         self.assertAlmostEqual(pin.view.width(), width, delta=2)
-        self.assertFalse(pin.resize_grip.isHidden())
+        self.assertFalse(pin.context_menu.isVisible())
         self.assertEqual(pin.image, original)
         self.assertTrue(pin.copy_image())
         self.assertEqual(self.clipboard.image, original)
@@ -161,30 +165,29 @@ class FixedScreenshotTests(unittest.TestCase):
     def test_zoom_controls_follow_language_and_fit_keeps_long_pin_readable(self):
         locale = LocaleManager("zh_CN")
         pin = self.pin(self.image(930, 5991), locale)
-        self.assertIn("放大", pin.zoom_in_button.toolTip())
+        self.assertIn("放大", pin.actions["zoom_in"].text())
         pin.zoom(480)
-        pin.fit_button.click()
+        pin.fit_image()
         self.app.processEvents()
         self.assertLessEqual(pin.view.width(), pin.scroll.viewport().width())
         self.assertGreater(pin.view.width(), 200)
         locale.setLanguage("en")
-        self.assertIn("Zoom", pin.zoom_in_button.toolTip())
+        self.assertIn("Zoom", pin.actions["zoom_in"].text())
 
-    def test_hand_and_close_labels_follow_live_language(self):
+    def test_menu_labels_follow_live_language(self):
         locale = LocaleManager("zh_CN")
         pin = self.pin(locale=locale)
-        self.assertEqual(pin.drag_handle.accessibleName(), "拖动小手移动截图")
+        self.assertEqual(pin.actions["cancel"].text(), "关闭固定截图\tEsc")
         locale.setLanguage("en")
-        self.assertIn("Drag the hand", pin.drag_handle.toolTip())
-        self.assertIn("Close", pin.close_button.toolTip())
+        self.assertIn("Close", pin.actions["cancel"].text())
         locale.setLanguage("zh_TW")
-        self.assertEqual(pin.close_button.toolTip(), "關閉固定截圖")
+        self.assertIn("關閉固定截圖", pin.actions["cancel"].text())
 
     def test_close_releases_window_without_copying(self):
         pin = self.pin()
         ended = []
         pin.closed.connect(ended.append)
-        pin.close_button.click()
+        pin.actions["cancel"].trigger()
         self.assertEqual(ended, [pin])
         self.assertIsNone(self.clipboard.image)
 

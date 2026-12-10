@@ -64,6 +64,7 @@ _TW = {
     "mode_desc": "區域與全螢幕截圖先進入編輯器，再複製或儲存。關閉後恢復立即輸出；不改變既有快捷鍵綁定。",
 }
 _EN.update({
+    "press_shortcut": "Press your preferred key combination",
     "select": "Select (default)",
     "pointer_hint": "Select (default): normal mouse pointer, not a crop tool; drag edge handles to resize",
     "hand": "Move selection: click, then drag anywhere inside; the screenshot stays frozen",
@@ -85,6 +86,7 @@ _EN.update({
     "scroll_capture_error": "Scrolling capture failed; the existing stitched image is retained.",
 })
 _ZH.update({
+    "press_shortcut": "按下想使用的组合键",
     "magnifier": "局部放大镜", "scroll": "滚动长截图 · 自动拼接",
     "scroll_pause": "暂停", "scroll_resume": "继续",
     "scroll_viewport_detected": "已限定到可滚动正文，固定面板不进入长图。在正文缓慢向下滚动，结束时点对勾。",
@@ -103,6 +105,7 @@ _ZH.update({
     "scroll_capture_error": "长截图捕获失败，已有拼接结果保持不变。",
 })
 _TW.update({
+    "press_shortcut": "按下想使用的組合鍵",
     "magnifier": "局部放大鏡", "scroll": "捲動長截圖 · 自動拼接",
     "scroll_pause": "暫停", "scroll_resume": "繼續",
     "scroll_viewport_detected": "已限定到可捲動正文，固定面板不進入長圖。在正文緩慢向下捲動，結束時按勾號。",
@@ -304,6 +307,118 @@ _TW["components_manage"] = "截圖元件 · 長截圖 / 文字選取"
 _EN["text_select_missing"] = "Install or repair Text selection in Screenshot components. No image is uploaded."
 _ZH["text_select_missing"] = "请在“截图组件”中安装或修复文字选择组件，不会上传图片。"
 _TW["text_select_missing"] = "請在「截圖元件」中安裝或修復文字選取元件，不會上傳圖片。"
+
+_EN.update({
+    "quick_copy_text": "Copy selected text; keep screenshot open",
+    "native_copy_sent": "Copy shortcut sent to the original app. Paste to check the text.",
+    "native_copy_unavailable": "Selection or focus changed. Select the text again, or use Ctrl+C in the original app.",
+    "text_select_ready": "Drag text → nearby Copy or Ctrl+C; Ctrl+A selects all. Checkmark still outputs the image. Check recognition errors.",
+    "live_hint": "Text: nearby Copy / Ctrl+C · Image: ✓ · × exits; some apps cannot report selection position",
+})
+_ZH.update({
+    "quick_copy_text": "复制选中文字，保留截图界面",
+    "native_copy_sent": "已向原窗口发送复制快捷键，请粘贴核对文字。",
+    "native_copy_unavailable": "选区或焦点已改变，请重新选中文字，或在原窗口按 Ctrl+C。",
+    "text_select_ready": "拖选文字 → 附近“复制”或 Ctrl+C；Ctrl+A 全选。对勾仍输出图片，请核对错字。",
+    "live_hint": "文字：附近“复制”/ Ctrl+C · 图片：✓ · × 退出；部分应用无法提供选区位置",
+})
+_TW.update({
+    "quick_copy_text": "複製選取文字，保留截圖介面",
+    "native_copy_sent": "已向原視窗傳送複製快捷鍵，請貼上核對文字。",
+    "native_copy_unavailable": "選區或焦點已改變，請重新選取文字，或在原視窗按 Ctrl+C。",
+    "text_select_ready": "拖選文字 → 附近「複製」或 Ctrl+C；Ctrl+A 全選。勾號仍輸出圖片，請核對錯字。",
+    "live_hint": "文字：附近「複製」/ Ctrl+C · 圖片：✓ · × 退出；部分應用無法提供選區位置",
+})
+
+_EN.update({
+    "interaction_settings": "Screenshot interaction · Toolbar / Keyboard",
+    "edit_toolbar": "Edit toolbar", "toolbar_edit_hint": "Check tools to show; drag or use Move up / Move down to reorder. Hidden tools move to More. Finish, Cancel and More always remain.",
+    "move_up": "Move up", "move_down": "Move down",
+    "key_scope": "Scope", "key_function": "Function", "key_combination": "Key combination",
+    "restore_toolbar": "Restore default toolbar", "keyboard_shortcuts": "Keyboard shortcuts",
+    "keys_hint": "Choose a function and press your preferred combination, then Add binding. New functions are unbound. Text fields keep normal typing/editing. Global bindings require Ctrl, Alt or Win and are checked when saving.",
+    "keys_local": "Inside screenshot editor", "keys_global": "Global capture", "keys_pin": "Inside pinned image",
+    "bind_key": "Add binding", "remove_key": "Remove selected", "clear_keys": "Clear this function",
+    "key_single_only": "Use a single key combination, not a sequence.",
+    "key_conflict": "{key} is already assigned to {action}. Remove it there first.",
+    "key_global_modifier": "Global keys require Ctrl/Alt/Win plus a letter, digit, function key, Space or Print Screen.",
+    "settings_failed": "Could not save settings: {error}",
+    "auto_window": "Automatically select whole windows",
+    "child_windows": "Also detect native child controls (optional)",
+    "auto_font": "Estimate text size near the click (no OCR)",
+    "detection_settings": "Window / Text size",
+    "window_detection_hint": "Click to use the highlighted window; drag for a free region. Assign Next/Previous window candidate in Keyboard shortcuts to cycle levels. Child detection uses native control boundaries only; custom-drawn apps may offer just a whole window. Manual selection always works.",
+    "window_next": "Next window candidate", "window_previous": "Previous window candidate",
+    "match_font": "Match size", "match_font_hint": "Estimate nearby visual text size, not the original font. No model is loaded.",
+    "match_font_pick": "Click the image to create or edit text first.",
+    "font_save_failed": "Text is kept, but the last font size could not be saved.",
+    "directory_failed": "Could not open the screenshot folder.",
+    "open_save_dir": "Open save folder", "fullscreen": "Fullscreen / Restore",
+    "minimize": "Minimize", "screenshot_region_clip": "Region → Clipboard",
+    "screenshot_full_clip": "All screens → Clipboard", "screenshot_region_file": "Region → File",
+    "screenshot_full_file": "All screens → File",
+    "pin_hint": "Drag image to move · Wheel to scroll · Ctrl+wheel to zoom · Hover for controls",
+    "pinned": "Image pinned. Drag to move; hover for controls.",
+    "compact_help": "Select is a normal pointer, not a crop tool. Use the hand to move the frozen selection; drag its edge handles to resize. Right-click or Select leaves drawing mode. Double-click an annotation to edit it; text parameters remain editable. Ctrl+Enter applies text; Esc discards that draft. Configure image/tool bindings in More → Keyboard shortcuts; menu hints show current bindings. Live original-window mode keeps the original app's keys. Optional Text selection works on frozen pixels.",
+})
+_ZH.update({
+    "interaction_settings": "截图交互设置 · 工具栏 / 键盘",
+    "edit_toolbar": "编辑工具栏", "toolbar_edit_hint": "勾选显示，拖动或使用“上移／下移”排序；移出的工具归入“更多”。完成、取消和更多始终保留。",
+    "move_up": "上移", "move_down": "下移",
+    "key_scope": "生效范围", "key_function": "功能", "key_combination": "快捷键",
+    "restore_toolbar": "恢复默认工具栏", "keyboard_shortcuts": "键盘快捷键",
+    "keys_hint": "选择功能后按下想使用的组合键，再点“添加绑定”。新增功能默认不绑定。文字框保留正常输入与编辑；全局快捷键需含 Ctrl、Alt 或 Win，保存时检查占用。",
+    "keys_local": "仅截图编辑时生效", "keys_global": "全局调用截图", "keys_pin": "仅贴图窗口内生效",
+    "bind_key": "添加绑定", "remove_key": "移除选中绑定", "clear_keys": "清除此功能绑定",
+    "key_single_only": "请使用一组组合键，不支持连续多组按键。",
+    "key_conflict": "{key} 已绑定到“{action}”，请先移除原绑定。",
+    "key_global_modifier": "全局快捷键需含 Ctrl／Alt／Win，搭配字母、数字、功能键、空格或 Print Screen。",
+    "settings_failed": "设置未保存：{error}",
+    "auto_window": "自动识别整窗", "child_windows": "同时识别系统子控件（可选）",
+    "auto_font": "估算点击处附近文字大小（不使用 OCR）",
+    "detection_settings": "窗口 / 字号",
+    "window_detection_hint": "单击采用高亮窗口，拖动自由框选；可在键盘快捷键中自行绑定“下一个／上一个候选窗口”，用于切换层级。子控件识别只读取系统控件边界，自绘软件可能仅支持整窗；始终可以手动框选。",
+    "window_next": "下一个候选窗口", "window_previous": "上一个候选窗口",
+    "match_font": "匹配字号", "match_font_hint": "估算附近文字的视觉大小，不保证等于原始字号，不加载模型。",
+    "match_font_pick": "请先点击图片添加或编辑一段文字。",
+    "font_save_failed": "文字已保留，但未能记住此次字号。",
+    "directory_failed": "无法打开截图保存目录。",
+    "open_save_dir": "打开保存目录", "fullscreen": "全屏 / 还原", "minimize": "最小化",
+    "screenshot_region_clip": "区域截图 → 剪贴板", "screenshot_full_clip": "全屏截图 → 剪贴板",
+    "screenshot_region_file": "区域截图 → 文件", "screenshot_full_file": "全屏截图 → 文件",
+    "pin_hint": "拖动图片移动 · 滚轮浏览 · Ctrl+滚轮缩放 · 移入显示控件",
+    "pinned": "已贴图，拖动图片移动，移入显示控件。",
+    "compact_help": "选择是普通指针，不会重新框选；用小手移动冻结选区，拖边缘控制点调整范围。右键或“选择”退出标注。双击标注文字可继续编辑，调整字号、颜色不会关闭输入框；文字中 Ctrl+Enter 确认，Esc 放弃草稿。图片和工具快捷键在“更多 → 键盘快捷键”自行绑定，菜单显示当前绑定；原窗口交互模式保留原应用快捷键。冻结图片可按需启用“文字选择”。",
+})
+_TW.update({
+    "interaction_settings": "截圖互動設定 · 工具列 / 鍵盤",
+    "edit_toolbar": "編輯工具列", "toolbar_edit_hint": "勾選顯示，拖曳或使用「上移／下移」排序；移出的工具歸入「更多」。完成、取消和更多始終保留。",
+    "move_up": "上移", "move_down": "下移",
+    "key_scope": "生效範圍", "key_function": "功能", "key_combination": "快速鍵",
+    "restore_toolbar": "還原預設工具列", "keyboard_shortcuts": "鍵盤快捷鍵",
+    "keys_hint": "選擇功能後按下組合鍵，再按「新增綁定」。新功能預設不綁定。文字框保留正常輸入；全域快捷鍵需含 Ctrl、Alt 或 Win，儲存時檢查占用。",
+    "keys_local": "僅截圖編輯時生效", "keys_global": "全域呼叫截圖", "keys_pin": "僅貼圖視窗內生效",
+    "bind_key": "新增綁定", "remove_key": "移除選取綁定", "clear_keys": "清除此功能綁定",
+    "key_single_only": "請使用一組組合鍵，不支援連續多組按鍵。",
+    "key_conflict": "{key} 已綁定至「{action}」，請先移除原綁定。",
+    "key_global_modifier": "全域快捷鍵需含 Ctrl／Alt／Win，搭配字母、數字、功能鍵、空格或 Print Screen。",
+    "settings_failed": "設定未儲存：{error}",
+    "auto_window": "自動辨識整個視窗", "child_windows": "同時辨識系統子控制項（可選）",
+    "auto_font": "估算點擊處附近文字大小（不使用 OCR）",
+    "detection_settings": "視窗 / 字號",
+    "window_detection_hint": "單擊採用反白視窗，拖曳自由框選；可在鍵盤快捷鍵中自行綁定「下一個／上一個候選視窗」切換層級。子控制項辨識僅讀取系統控制項邊界，自繪軟體可能僅支援整個視窗；始終可以手動框選。",
+    "window_next": "下一個候選視窗", "window_previous": "上一個候選視窗",
+    "match_font": "比對字號", "match_font_hint": "估算附近文字的視覺大小，不保證等於原始字號，不載入模型。",
+    "match_font_pick": "請先點擊圖片新增或編輯文字。",
+    "font_save_failed": "文字已保留，但未能記住此次字號。",
+    "directory_failed": "無法開啟截圖儲存目錄。",
+    "open_save_dir": "開啟儲存目錄", "fullscreen": "全螢幕 / 還原", "minimize": "最小化",
+    "screenshot_region_clip": "區域截圖 → 剪貼簿", "screenshot_full_clip": "全螢幕截圖 → 剪貼簿",
+    "screenshot_region_file": "區域截圖 → 檔案", "screenshot_full_file": "全螢幕截圖 → 檔案",
+    "pin_hint": "拖曳圖片移動 · 滾輪瀏覽 · Ctrl+滾輪縮放 · 移入顯示控制項",
+    "pinned": "已貼圖，拖曳圖片移動，移入顯示控制項。",
+    "compact_help": "選擇是普通指標，不會重新框選；用小手移動凍結選區，拖邊緣控制點調整範圍。右鍵或「選擇」退出標註。雙擊標註文字可繼續編輯，調整字號、顏色不會關閉輸入框；文字中 Ctrl+Enter 確認，Esc 放棄草稿。圖片與工具快捷鍵在「更多 → 鍵盤快捷鍵」自行綁定，選單顯示目前綁定；原視窗互動模式保留原應用快捷鍵。凍結圖片可按需啟用「文字選取」。",
+})
 
 SCREENSHOT_TRANSLATIONS = {
     lang: {"screenshot." + key: value for key, value in strings.items()}

@@ -1,5 +1,38 @@
 # Mouser — Logitech Mouse Remapper
 
+Local test **v3.7.66** removes controls and hover hints from pinned images.
+Right-click opens the localized zoom/fullscreen/copy/minimize/close menu, showing
+your own pin bindings. Drag to move, resize from the edges, double-click for
+fullscreen, Escape to restore, wheel to browse and Ctrl+wheel to zoom.
+Shape/save controls use a compact icon and small right chevron; save/dropdown
+behavior is unchanged. Personal settings and public downloads are unchanged.
+
+Local test **v3.7.65** fixes the reviewed keyboard-settings issues: explicit
+eight-binding limits, accessible labels/clickable switch titles, error focus,
+readable shortcut text, keyboard-operable toolbar sorting and localized
+registration errors with recovery steps. Existing mouse settings are unchanged.
+
+Local test **v3.7.64** adds a Keyboard page and independent mouse-enhancement /
+global-key switches. Any keyboard can invoke Windows screenshots and voice typing,
+even without a Logitech mouse. Keyboard-only mode never constructs the mouse
+engine, and keyboard edits never reload mouse mappings. Existing capture keys
+migrate into one registry; new functions stay unbound. Editor/pin shortcuts remain
+window-scoped. No new models or low-level keyboard hook are added.
+Hardware controls remain on the mouse module. This is a local test build only.
+
+Local test **v3.7.63** improves screenshot cursors, persistent inline text styling,
+redo, borderless pins and toolbar customization. Configure keyboard bindings in
+Screenshot interaction settings (editor / global capture / pin scopes); newly
+added commands are unbound. Native child-window candidates and bounded text-size
+estimation are optional, without new OCR/models. Existing mappings and component
+installations are preserved. Public downloads and the running app are unchanged.
+
+Local test **v3.7.62** adds a nearby Copy button for selected text. It does not copy
+on mouse release. Text copy keeps the screenshot open; the checkmark still outputs
+the image. Live original-window text uses accessibility geometry only, with native
+Ctrl+C fallback in unsupported apps. Frozen/long images reuse the optional text
+component. No extra recognition models are bundled. Public downloads are unchanged.
+
 Windows x64 **v3.7.61** is a local test build with optional long-capture and
 text-selection engines. The main ZIP contains ordinary screenshots, editing,
 pinning and view navigation without NumPy, OpenCV or text-recognition binaries.

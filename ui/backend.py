@@ -284,6 +284,7 @@ class Backend(QObject):
     superKeyHeldChanged = Signal()
     g502OnboardChanged = Signal()
     userConfigImported = Signal(str)
+    inputModulesChanged = Signal()
 
     # Internal cross-thread signals
     _profileSwitchRequest = Signal(str)
@@ -305,6 +306,9 @@ class Backend(QObject):
     def __init__(self, engine=None, parent=None, root_dir=None):
         super().__init__(parent)
         self._engine = engine
+        self._mouse_runtime = None
+        self._keyboard_service = None
+        self._keyboard_action_error = ""
         self._root_dir = root_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self._cfg = load_config()
         self._mouse_connected = False
@@ -439,33 +443,8 @@ class Backend(QObject):
         self.knownAppsChanged.connect(self._invalidate_known_apps_cache)
         self.deviceLayoutChanged.connect(self._invalidate_device_dependent_caches)
 
-        # Wire engine callbacks
-        if engine:
-            engine.set_profile_change_callback(self._onEngineProfileSwitch)
-            engine.set_dpi_read_callback(self._onEngineDpiRead)
-            engine.set_connection_change_callback(self._onEngineConnectionChange)
-            if hasattr(engine, "set_battery_callback"):
-                engine.set_battery_callback(self._onEngineBatteryRead)
-            if hasattr(engine, "set_debug_callback"):
-                engine.set_debug_callback(self._onEngineDebugMessage)
-            if hasattr(engine, "set_gesture_event_callback"):
-                engine.set_gesture_event_callback(self._onEngineGestureEvent)
-            if hasattr(engine, "set_smart_shift_read_callback"):
-                engine.set_smart_shift_read_callback(self._onEngineSmartShiftRead)
-            if hasattr(engine, "set_status_callback"):
-                engine.set_status_callback(self._onEngineStatusMessage)
-            if hasattr(engine, "set_debug_enabled"):
-                engine.set_debug_enabled(self.debugMode)
-            if hasattr(engine, "set_ring_show_callback"):
-                engine.set_ring_show_callback(self._onEngineShowRing)
-                engine.set_ring_hide_callback(self._onEngineHideRing)
-                engine.set_ring_sector_callback(self._getRingCurrentSector)
-            if hasattr(engine, "set_ring_move_callback"):
-                engine.set_ring_move_callback(self._onEngineRingMove)
-            self._mouse_connected = bool(getattr(engine, "device_connected", False))
-            self._hid_features_ready = bool(
-                getattr(engine, "hid_features_ready", False)
-            )
+        # Wire engine callbacks (also used after leaving keyboard-only mode).
+        self.attach_mouse_engine(engine)
         if supports_login_startup():
             try:
                 sync_login_startup_from_config(self.startAtLogin)
@@ -492,6 +471,43 @@ class Backend(QObject):
         self._configureUpdateChecks()
         self._consumeUpdateResultMarker()
         self._cleanupStaleUpdatePreparation()
+
+    def attach_mouse_engine(self, engine):
+        self._engine = engine
+        if engine:
+            engine.set_profile_change_callback(self._onEngineProfileSwitch)
+            engine.set_dpi_read_callback(self._onEngineDpiRead)
+            engine.set_connection_change_callback(self._onEngineConnectionChange)
+            if hasattr(engine, "set_battery_callback"):
+                engine.set_battery_callback(self._onEngineBatteryRead)
+            if hasattr(engine, "set_debug_callback"):
+                engine.set_debug_callback(self._onEngineDebugMessage)
+            if hasattr(engine, "set_gesture_event_callback"):
+                engine.set_gesture_event_callback(self._onEngineGestureEvent)
+            if hasattr(engine, "set_smart_shift_read_callback"):
+                engine.set_smart_shift_read_callback(self._onEngineSmartShiftRead)
+            if hasattr(engine, "set_status_callback"):
+                engine.set_status_callback(self._onEngineStatusMessage)
+            if hasattr(engine, "set_debug_enabled"):
+                engine.set_debug_enabled(self.debugMode)
+            if hasattr(engine, "set_ring_show_callback"):
+                engine.set_ring_show_callback(self._onEngineShowRing)
+                engine.set_ring_hide_callback(self._onEngineHideRing)
+                engine.set_ring_sector_callback(self._getRingCurrentSector)
+            if hasattr(engine, "set_ring_move_callback"):
+                engine.set_ring_move_callback(self._onEngineRingMove)
+            self._mouse_connected = bool(getattr(engine, "device_connected", False))
+            self._hid_features_ready = bool(
+                getattr(engine, "hid_features_ready", False)
+            )
+        else:
+            self._handleHideRing()
+            self._handleConnectionChange(False)
+            self._device_inventory_timer.stop()
+        self._sync_connected_device_info()
+        self.mouseConnectedChanged.emit()
+        self.hidFeaturesReadyChanged.emit()
+        self.inputModulesChanged.emit()
 
     def _language(self):
         lang = self._cfg.get("settings", {}).get("language", "en")
@@ -1647,6 +1663,155 @@ class Backend(QObject):
         from ui.locale_manager import LocaleManager
         self._screenshot_components_dialog = open_manager(LocaleManager(self._language()))
 
+    @Slot()
+    def openScreenshotInteractionSettings(self):
+        from ui.screenshot_preferences import preferences
+        from ui.locale_manager import LocaleManager
+        preferences().open(LocaleManager(self._language()), 1)
+
+    def configure_input_modules(self, mouse_runtime, keyboard_service):
+        self._mouse_runtime, self._keyboard_service = mouse_runtime, keyboard_service
+        mouse_runtime.changed.connect(self.inputModulesChanged.emit)
+        mouse_runtime.failed.connect(self._input_module_failed)
+        if keyboard_service:
+            keyboard_service.language = self._language()
+            keyboard_service.changed.connect(self._keyboard_runtime_changed)
+            keyboard_service.failed.connect(self._input_module_failed)
+        from ui.screenshot_preferences import preferences
+        preferences().changed.connect(self.inputModulesChanged.emit)
+        self.inputModulesChanged.emit()
+
+    def _keyboard_runtime_changed(self):
+        self._keyboard_action_error = ""
+        self.inputModulesChanged.emit()
+
+    def _input_module_failed(self, error):
+        self.statusMessage.emit(self._tr("keyboard.failed", error=error))
+
+    @Property(bool, notify=inputModulesChanged)
+    def mouseEnhancementEnabled(self):
+        return self._cfg.get("settings", {}).get("mouse_enhancement_enabled", True) is not False
+
+    @Property(bool, notify=inputModulesChanged)
+    def mouseModuleBusy(self):
+        return bool(self._mouse_runtime and self._mouse_runtime.busy)
+
+    @Property(str, notify=inputModulesChanged)
+    def mouseModuleStatus(self):
+        state = self._mouse_runtime.state if self._mouse_runtime else "off"
+        key = {"starting": "starting", "stopping": "stopping", "error": "error",
+               "on": "mouse_on", "off": "mouse_off"}.get(state, "mouse_off")
+        if state == "on" and self._engine and not self._engine.enabled:
+            key = "paused"
+        return self._tr("keyboard." + key)
+
+    @Slot(bool)
+    def setMouseEnhancementEnabled(self, enabled):
+        if not self._mouse_runtime or self._mouse_runtime.busy:
+            return
+        previous = self.mouseEnhancementEnabled
+        settings = self._cfg.setdefault("settings", {})
+        settings["mouse_enhancement_enabled"] = bool(enabled)
+        try:
+            save_config(self._cfg)
+            self._sync_input_config_to_engine()
+            self._mouse_runtime.set_enabled(enabled)
+        except Exception as error:
+            settings["mouse_enhancement_enabled"] = previous
+            try:
+                save_config(self._cfg)
+            except Exception:
+                pass
+            self._input_module_failed(str(error))
+        self.inputModulesChanged.emit()
+
+    @Property(bool, notify=inputModulesChanged)
+    def keyboardShortcutsEnabled(self):
+        return bool(self._keyboard_service and self._keyboard_service.value["enabled"])
+
+    @Property(bool, notify=inputModulesChanged)
+    def keyboardDialogOpen(self):
+        from ui.screenshot_preferences import preferences
+        return bool((self._keyboard_service and self._keyboard_service.dialog) or preferences().dialog)
+
+    @Property(str, notify=inputModulesChanged)
+    def keyboardShortcutError(self):
+        from ui.screenshot_preferences import shortcut_error_text
+        error = self._keyboard_action_error or (self._keyboard_service.error if self._keyboard_service else "")
+        return shortcut_error_text(error, self._language()) if error else ""
+
+    @Property(list, notify=inputModulesChanged)
+    def keyboardBindings(self):
+        from ui.keyboard_shortcuts import action_label
+        if not self._keyboard_service:
+            return []
+        return [{"action": action_label(action, self._language()), "keys": " / ".join(keys)}
+                for action, keys in self._keyboard_service.value["bindings"].items() if keys]
+
+    @Slot(bool)
+    def setKeyboardShortcutsEnabled(self, enabled):
+        if not self._keyboard_service or self.keyboardDialogOpen:
+            return
+        try:
+            self._keyboard_service.update({**self._keyboard_service.value, "enabled": bool(enabled)})
+        except Exception as error:
+            from ui.screenshot_preferences import shortcut_error_text
+            self._keyboard_action_error = error
+            self._input_module_failed(shortcut_error_text(error, self._language()))
+        self.inputModulesChanged.emit()
+
+    @Slot()
+    def openKeyboardShortcuts(self):
+        if self._keyboard_service:
+            self._keyboard_service.open(self._language())
+
+    def save_keyboard_shortcuts(self, value):
+        from copy import deepcopy
+        from ui.screenshot_preferences import GLOBAL_ACTIONS, preferences
+        settings = self._cfg.setdefault("settings", {})
+        previous = deepcopy(settings)
+        globals_ = {key: keys for key, keys in value["bindings"].items() if key in GLOBAL_ACTIONS}
+        settings["keyboard_shortcuts"] = deepcopy(value)
+        settings.setdefault("screenshot_interaction", {})["global_keys"] = deepcopy(globals_)
+        try:
+            save_config(self._cfg)
+        except Exception:
+            settings.clear()
+            settings.update(previous)
+            raise
+        self._sync_input_config_to_engine()
+        store = preferences()
+        store.value["global_keys"] = deepcopy(globals_)
+        store.changed.emit()
+        self.settingsChanged.emit()
+
+    def save_screenshot_interaction(self, value):
+        from copy import deepcopy
+        settings = self._cfg.setdefault("settings", {})
+        previous = deepcopy(settings)
+        settings["screenshot_interaction"] = value
+        if self._keyboard_service:
+            settings["keyboard_shortcuts"] = deepcopy(self._keyboard_service.value)
+        try:
+            save_config(self._cfg)
+        except Exception:
+            settings.clear()
+            settings.update(previous)
+            raise
+        self._sync_input_config_to_engine()
+        self.settingsChanged.emit()
+
+    def _sync_input_config_to_engine(self):
+        # Hardware actions also persist config. Keep their cached copy current
+        # without touching bindings or restarting either mouse listener.
+        if self._engine:
+            from copy import deepcopy
+            settings = self._cfg.get("settings", {})
+            target = self._engine.cfg.setdefault("settings", {})
+            for key in ("keyboard_shortcuts", "screenshot_interaction", "mouse_enhancement_enabled"):
+                if key in settings:
+                    target[key] = deepcopy(settings[key])
+
     @Slot(bool)
     def setScreenshotEditorEnabled(self, enabled):
         enabled = bool(enabled)
@@ -2571,6 +2736,43 @@ class Backend(QObject):
 
     def _sync_after_user_config_import(self, cfg):
         self._cfg = cfg
+        if self._keyboard_service:
+            self._keyboard_service.language = self._language()
+        from ui.screenshot_preferences import preferences, ScreenshotPreferences
+        store = preferences()
+        imported = ScreenshotPreferences.normalized(cfg.get("settings", {}).get("screenshot_interaction", {}))
+        if store.dialog:
+            store.dialog.close()
+        if self._keyboard_service and self._keyboard_service.dialog:
+            self._keyboard_service.dialog.reject()
+        store.value = imported
+        try:
+            if self._keyboard_service:
+                from ui.keyboard_shortcuts import keyboard_config
+                self._keyboard_service.update(keyboard_config(cfg.get("settings", {})), persist=False)
+            elif store.hotkeys:
+                store.hotkeys.apply(imported.get("global_keys", {}))
+        except Exception as error:
+            if self._keyboard_service:
+                from ui.keyboard_shortcuts import keyboard_config
+                service = self._keyboard_service
+                service.registrar.apply({})
+                service.value = keyboard_config(cfg.get("settings", {}))
+                service.value["enabled"] = False
+                service.error = error
+                self._cfg.setdefault("settings", {})["keyboard_shortcuts"] = service.value
+                save_config(self._cfg)
+                service.changed.emit()
+            elif store.hotkeys:
+                store.hotkeys.apply({})
+            from ui.screenshot_preferences import shortcut_error_text
+            self._input_module_failed(shortcut_error_text(error, self._language()))
+        if self._keyboard_service:
+            from ui.screenshot_preferences import GLOBAL_ACTIONS
+            store.value["global_keys"] = {
+                key: keys for key, keys in self._keyboard_service.value["bindings"].items()
+                if key in GLOBAL_ACTIONS}
+        store.changed.emit()
         self._update_state = UpdateCheckState.from_dict(
             self._cfg.get("settings", {}).get("update_check_state", {})
         )
@@ -2592,6 +2794,9 @@ class Backend(QObject):
             if callable(select):
                 select(self._cfg.get("settings", {}).get("preferred_logi_device", {}))
         self._sync_connected_device_info()
+        if self._mouse_runtime:
+            self._mouse_runtime.request_enabled(self.mouseEnhancementEnabled)
+        self.inputModulesChanged.emit()
         self._configureUpdateChecks()
         self.settingsChanged.emit()
         self.hapticChanged.emit()
@@ -3049,6 +3254,13 @@ class Backend(QObject):
         if dialog is not None:
             dialog.locale.setLanguage(normalized)
             dialog.retranslate()
+        from ui.screenshot_preferences import preferences
+        interaction_dialog = preferences().dialog
+        if interaction_dialog and interaction_dialog.locale:
+            interaction_dialog.locale.setLanguage(normalized)
+        if self._keyboard_service:
+            self._keyboard_service.language = normalized
+        self.inputModulesChanged.emit()
         if self._engine:
             self._engine.cfg = self._cfg
         self.settingsChanged.emit()
@@ -3577,6 +3789,8 @@ class Backend(QObject):
     @Slot()
     def _handleSmartShiftRead(self):
         """Runs on Qt main thread — updates config and notifies QML."""
+        if self._mouse_runtime is not None and self._engine is None:
+            return
         state = self._pending_smart_shift_state
         if not isinstance(state, dict):
             return
@@ -3644,6 +3858,8 @@ class Backend(QObject):
     @Slot(list, bool)
     def _handleShowRing(self, labels, interactive):
         """Runs on Qt main thread — create/show overlay."""
+        if self._mouse_runtime is not None and self._engine is None:
+            return
         from PySide6.QtGui import QCursor
         from ui.actions_ring_overlay import ActionsRingOverlay
         if self._ring_overlay is None:
@@ -3683,6 +3899,8 @@ class Backend(QObject):
     @Slot(str)
     def _handleProfileSwitch(self, profile_name):
         """Runs on Qt main thread."""
+        if self._mouse_runtime is not None and self._engine is None:
+            return
         self._cfg["active_profile"] = profile_name
         self.activeProfileChanged.emit()
         self.mappingsChanged.emit()
@@ -3708,6 +3926,8 @@ class Backend(QObject):
         to a value the device already reports, so echoing it back would
         be a redundant HID round-trip.
         """
+        if self._mouse_runtime is not None and self._engine is None:
+            return
         device = self._resolved_connected_device()
         clamped = clamp_dpi(dpi, device)
         settings = self._cfg.setdefault("settings", {})
@@ -3724,6 +3944,8 @@ class Backend(QObject):
     @Slot(bool)
     def _handleConnectionChange(self, connected):
         """Runs on Qt main thread."""
+        if connected and self._mouse_runtime is not None and self._engine is None:
+            return
         previous_connected = self._mouse_connected
         previous_hid_features_ready = self._hid_features_ready
         self._mouse_connected = connected
@@ -3896,6 +4118,8 @@ class Backend(QObject):
     @Slot(int, bool)
     def _handleBatteryChange(self, level, charging):
         """Runs on Qt main thread."""
+        if self._mouse_runtime is not None and self._engine is None:
+            return
         try:
             level = max(0, min(100, int(level)))
         except (TypeError, ValueError):

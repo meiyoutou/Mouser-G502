@@ -34,6 +34,7 @@ ApplicationWindow {
     property real hoveredNavCenterX: 0
     property real hoveredNavCenterY: 0
     readonly property bool shortcutsBlocked: aboutDialog.visible
+                                            || backend.keyboardDialogOpen
                                             || mousePageView.hasBlockingDialog
                                             || (ringPageLoader.item !== null
                                                 && ringPageLoader.item.hasBlockingDialog)
@@ -44,6 +45,7 @@ ApplicationWindow {
     property var navModel: {
         var items = [
             { icon: "mouse-simple", tipKey: "nav.mouse_profiles", page: 0 },
+            { icon: "keyboard", tipKey: "nav.keyboard", page: 5 },
             { icon: "sliders-horizontal", tipKey: "nav.point_scroll", page: 1 },
             { icon: "microphone", tipKey: "nav.voice_typing", page: 4 }
         ]
@@ -286,6 +288,8 @@ ApplicationWindow {
 
             MousePage {
                 id: mousePageView
+                enabled: !backend.mouseModuleBusy
+                onKeyboardRequested: root.openPage(5)
             }
             Loader {
                 active: root.currentPage === 1 || item
@@ -304,6 +308,10 @@ ApplicationWindow {
                 id: speechPageLoader
                 active: root.currentPage === 4 || item
                 source: "SpeechPage.qml"
+            }
+            Loader {
+                active: root.currentPage === 5 || item
+                source: "KeyboardPage.qml"
             }
         }
     }

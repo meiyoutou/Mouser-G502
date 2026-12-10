@@ -11,6 +11,7 @@ import "Theme.js" as Theme
 
 Item {
     id: mousePage
+    signal keyboardRequested()
     readonly property var theme: Theme.palette(uiState.darkMode)
     readonly property bool hasBlockingDialog: addAppDialog.visible
                                              || deleteDialog.visible
@@ -1376,7 +1377,7 @@ Item {
                                         }
 
                                         Text {
-                                            text: s["mouse.waiting_for_connection"]
+                                            text: backend.mouseEnhancementEnabled ? s["mouse.waiting_for_connection"] : s["keyboard.disabled"]
                                             font { family: uiState.fontFamily; pixelSize: 11; bold: true }
                                             color: "#e05555"
                                         }
@@ -1385,7 +1386,7 @@ Item {
 
                                 Text {
                                     width: parent.width
-                                    text: s["mouse.connect_mouse"]
+                                    text: backend.mouseEnhancementEnabled ? s["mouse.connect_mouse"] : s["keyboard.mouse_off"]
                                     wrapMode: Text.WordWrap
                                     font { family: uiState.fontFamily; pixelSize: 26; bold: true }
                                     color: theme.textPrimary
@@ -1393,10 +1394,15 @@ Item {
 
                                 Text {
                                     width: Math.min(parent.width, 680)
-                                    text: s["mouse.connect_mouse_desc"]
+                                    text: backend.mouseEnhancementEnabled ? s["mouse.connect_mouse_desc"] : s["keyboard.description"]
                                     wrapMode: Text.WordWrap
                                     font { family: uiState.fontFamily; pixelSize: 13 }
                                     color: theme.textSecondary
+                                }
+
+                                Button {
+                                    text: s["nav.keyboard"]
+                                    onClicked: mousePage.keyboardRequested()
                                 }
 
                                 Flow {

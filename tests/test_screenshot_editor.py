@@ -101,7 +101,7 @@ class ScreenshotEditorTests(unittest.TestCase):
         self.assertEqual(pin.image, expected)
         self.assertEqual(pin.image.size(), editor.document.base.size())
         self.assertTrue(pin.isVisible())
-        self.assertEqual(pin.drag_handle.cursor().shape(), Qt.CursorShape.OpenHandCursor)
+        self.assertEqual(pin.view.cursor().shape(), Qt.CursorShape.OpenHandCursor)
         pin.close()
         self.assertEqual(controller._pins, [])
 
@@ -243,7 +243,7 @@ class ScreenshotEditorTests(unittest.TestCase):
         locale.setLanguage("en")
         self.assertEqual(editor._actions["mosaic"].text(), "Mosaic")
         locale.setLanguage("zh_TW")
-        self.assertEqual(editor._actions["save"].text(), "儲存")
+        self.assertEqual(editor._actions["save"].text().split("\t")[0], "儲存")
         editor.close()
         self.app.processEvents()
 
@@ -367,7 +367,8 @@ class ScreenshotEditorTests(unittest.TestCase):
         controller = WindowsScreenshotController()
         controller._pin_image(source_image())
         pin = controller._pins[0]
-        self.assertTrue(pin.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.assertTrue(pin.windowFlags() & Qt.WindowType.Window)
+        self.assertEqual(pin.windowType(), Qt.WindowType.Window)
         self.assertTrue(pin.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
         self.assertEqual(pin.image, source_image())
         pin.close()

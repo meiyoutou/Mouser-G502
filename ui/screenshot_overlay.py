@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from typing import Iterable, Sequence
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -87,6 +88,16 @@ class _RegionSelectionPane(QWidget):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         self._owner.keyPressEvent(event)
 
+    def focusNextPrevChild(self, next):
+        if self._owner._selection_global_rect() is None:
+            from ui.screenshot_preferences import preferences
+            binding = "Tab" if next else "Shift+Tab"
+            for command, step in (("window_next", 1), ("window_previous", -1)):
+                if binding in preferences().keys(command):
+                    self._owner._cycle_hover(step)
+                    return True
+        return super().focusNextPrevChild(next)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self._owner._pane_mouse_press_event(self, event)
 
@@ -131,16 +142,28 @@ class RegionSelectionOverlay(QWidget):
         self._drag_start = None
         self._drag_rect = None
         self._window_rects = tuple(window_rects)
-        self._auto_window = bool(window_rects)
+        from ui.screenshot_preferences import preferences
+        prefs = preferences().value
+        self._auto_window = bool(window_rects) and prefs.get("auto_window", True)
+        self._child_windows = prefs.get("child_windows", False)
+        self._hover_choices, self._hover_index = (), 0
+        self._hover_root, self._hover_query_at = None, 0.
+        self._hover_query_point = None
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(160)
+        self._hover_timer.timeout.connect(self._hover_after_pause)
         self._magnifier = magnifier
         self._pointer = None
         self._hover_rect = None
         self._press_point = None
+        self._press_hover_rect = None
         self._frozen_images = tuple(frozen_images or ())
         pane_rects = tuple(r for r in (screen_rects or (logical_bounds,)) if not r.is_empty)
         if not pane_rects:
             pane_rects = (logical_bounds,)
         self._panes = [_RegionSelectionPane(self, rect) for rect in pane_rects]
+        preferences().changed.connect(self._interaction_preferences_changed)
         # Keep the coordinator geometry aligned with the virtual desktop for
         # tests and geometry helpers, but paint only per-screen panes.  A single
         # translucent top-level window spanning several Windows monitors can
@@ -210,6 +233,7 @@ class RegionSelectionOverlay(QWidget):
         self._pointer = point
         self._update_hover()
         self._press_point = point
+        self._press_hover_rect = self._hover_rect
         rect = self._selection_global_rect()
         self._drag_mode = "new"
         if self._confirm_on_release and rect is not None:
@@ -265,9 +289,9 @@ class RegionSelectionOverlay(QWidget):
         if (self._confirm_on_release and self._drag_mode == "new"
                 and self._press_point is not None
                 and (self._event_global_pos(event) - self._press_point).manhattanLength() <= 3
-                and self._hover_rect is not None):
-            self._start = self._hover_rect.topLeft()
-            self._current = self._hover_rect.bottomRight()
+                and self._press_hover_rect is not None):
+            self._start = self._press_hover_rect.topLeft()
+            self._current = self._press_hover_rect.bottomRight()
         rect = self._selection_global_rect()
         if self._mouse_grab_pane is not None:
             self._mouse_grab_pane.releaseMouse()
@@ -344,11 +368,55 @@ class RegionSelectionOverlay(QWidget):
 
     def _update_hover(self):
         self._hover_rect = None
-        if self._auto_window and self._pointer is not None:
+        # Once the user fixes/adjusts a region, hovering cannot overwrite it.
+        if self._auto_window and self._pointer is not None and self._selection_global_rect() is None:
             for rect in self._window_rects:
                 if rect.contains(self._pointer):
-                    self._hover_rect = rect
+                    now = time.monotonic()
+                    if (rect != self._hover_root or self._hover_query_point is None
+                            or (self._pointer-self._hover_query_point).manhattanLength() > 5
+                            and now-self._hover_query_at >= .15):
+                        children = ()
+                        if self._child_windows and hasattr(rect, "children_at"):
+                            try:
+                                children = rect.children_at(self._pointer)
+                            except (OSError, AttributeError):
+                                pass
+                        self._hover_choices = (*children, rect)
+                        self._hover_index = 0
+                        self._hover_root, self._hover_query_at = rect, now
+                        self._hover_query_point = self._pointer
+                    elif self._child_windows and self._hover_query_point is not None and (
+                            self._pointer-self._hover_query_point).manhattanLength() > 5:
+                        if not self._hover_timer.isActive():
+                            self._hover_timer.start()
+                    available = [r for r in self._hover_choices if r.contains(self._pointer)]
+                    self._hover_rect = available[self._hover_index % len(available)] if available else rect
                     break
+            else:
+                self._hover_root, self._hover_choices = None, ()
+
+    def _cycle_hover(self, direction):
+        if self._selection_global_rect() is not None:
+            return
+        self._update_hover()
+        if self._hover_choices:
+            self._hover_index = (self._hover_index+direction) % len(self._hover_choices)
+            self._update_hover()
+            self._update_panes()
+
+    def _hover_after_pause(self):
+        self._update_hover()
+        self._update_panes()
+
+    def _interaction_preferences_changed(self):
+        from ui.screenshot_preferences import preferences
+        prefs = preferences().value
+        self._auto_window = bool(self._window_rects) and prefs.get("auto_window", True)
+        self._child_windows = prefs.get("child_windows", False)
+        self._hover_root = None
+        self._update_hover()
+        self._update_panes()
 
     def _selection_global_rect(self) -> QRect | None:
         if self._start is None or self._current is None:

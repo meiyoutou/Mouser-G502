@@ -133,6 +133,41 @@ def physical_to_logical_rects(physical_rect, maps):
     return _union_rect(parts).to_qrect() if parts else None
 
 
+class NativeWindowRect(QRect):
+    """Keep native identity alongside logical bounds; never window titles."""
+    def __init__(self, rect, handle, physical, maps):
+        super().__init__(rect)
+        self.handle, self.physical, self.maps = int(handle), physical, maps
+
+    def children_at(self, point):
+        if sys.platform != "win32":
+            return ()
+        from ctypes import wintypes as w
+        api = ctypes.windll.user32
+        api.IsWindowVisible.argtypes = [w.HWND]
+        api.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+        api.GetWindowLongW.argtypes, api.GetWindowLongW.restype = [w.HWND, ctypes.c_int], w.LONG
+        callback_type = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        api.EnumChildWindows.argtypes = [w.HWND, callback_type, w.LPARAM]
+        result, visited = [], [0]
+        def visit(hwnd, _):
+            visited[0] += 1
+            if visited[0] > 192:
+                return False
+            if not api.IsWindowVisible(hwnd) or api.GetWindowLongW(hwnd, -20) & 0x20:
+                return True
+            rect = w.RECT()
+            if api.GetWindowRect(hwnd, ctypes.byref(rect)):
+                physical = IntRect(rect.left, rect.top, rect.right, rect.bottom).intersected(self.physical)
+                logical = physical_to_logical_rects(physical, self.maps) if physical else None
+                if logical is not None and logical.width() >= 24 and logical.height() >= 24 and logical.contains(point) and logical != self:
+                    if logical not in result:
+                        result.append(logical)
+            return True
+        api.EnumChildWindows(self.handle, callback_type(visit), 0)
+        return tuple(sorted(result, key=lambda rect: rect.width()*rect.height()))
+
+
 def visible_window_rects(maps):
     """Read visible top-level bounds in z-order; never fetch titles or content."""
     if sys.platform != "win32":
@@ -143,6 +178,8 @@ def visible_window_rects(maps):
     user32.IsIconic.argtypes = [w.HWND]
     user32.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
     user32.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    user32.GetWindowLongW.argtypes, user32.GetWindowLongW.restype = [w.HWND, ctypes.c_int], w.LONG
+    user32.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
     dwm.DwmGetWindowAttribute.argtypes = [w.HWND, w.DWORD, ctypes.c_void_p, w.DWORD]
     callback_type = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     user32.EnumWindows.argtypes = [callback_type, w.LPARAM]
@@ -150,6 +187,8 @@ def visible_window_rects(maps):
 
     def visit(hwnd, _):
         if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        if user32.GetWindowLongW(hwnd, -20) & 0x20:  # click-through helper overlays
             return True
         pid, name = w.DWORD(), ctypes.create_unicode_buffer(256)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -160,10 +199,12 @@ def visible_window_rects(maps):
         if dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
             return True
         rect = w.RECT()
-        if dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) == 0:
-            logical = physical_to_logical_rects(IntRect(rect.left, rect.top, rect.right, rect.bottom), maps)
+        if (dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) == 0
+                or user32.GetWindowRect(hwnd, ctypes.byref(rect))):
+            physical = IntRect(rect.left, rect.top, rect.right, rect.bottom)
+            logical = physical_to_logical_rects(physical, maps)
             if logical is not None and logical.width() >= 8 and logical.height() >= 8:
-                result.append(logical)
+                result.append(NativeWindowRect(logical, hwnd, physical, maps))
         return True
 
     if not user32.EnumWindows(callback_type(visit), 0):

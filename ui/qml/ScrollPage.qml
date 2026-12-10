@@ -1246,6 +1246,28 @@ Item {
                     }
 
                     Rectangle {
+                        visible: backend.isWindows
+                        width: parent.width
+                        height: 42
+                        radius: 8
+                        color: screenshotKeysMouse.containsMouse ? scrollPage.theme.bgCardHover : scrollPage.theme.bgSubtle
+                        Text {
+                            anchors.centerIn: parent
+                            text: s["screenshot.interaction_settings"]
+                            color: scrollPage.theme.textPrimary
+                            font.family: uiState.fontFamily
+                            font.pixelSize: 13
+                        }
+                        MouseArea {
+                            id: screenshotKeysMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.openScreenshotInteractionSettings()
+                        }
+                    }
+
+                    Rectangle {
                         width: parent.width
                         height: 58
                         radius: 10
